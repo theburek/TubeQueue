@@ -69,7 +69,72 @@ src/
   lib/yt.js          shared YouTube URL parsing
 ```
 
+## Installing permanently (signed, unlisted)
+
+The extension is signed by Mozilla as an **unlisted** add-on: it is never published on
+addons.mozilla.org (AMO), but the signed `.xpi` installs in any Firefox or Waterfox with
+the normal signature checks left on.
+
+### One-time setup
+
+1. Sign in at https://addons.mozilla.org (a Firefox account) and open the API key page:
+   https://addons.mozilla.org/developers/addon/api/key/. To get there by menus, click
+   **Developer Hub** in the top bar, then use the Developer Hub's own **Tools** menu,
+   not the one under your account name. On first visit, AMO may ask you to accept the
+   developer agreement. Then generate credentials: a *JWT issuer* (API key) and a
+   *JWT secret*.
+2. Save them as user environment variables. web-ext reads them automatically, and
+   they stay out of the repo:
+
+   ```powershell
+   [Environment]::SetEnvironmentVariable("WEB_EXT_API_KEY", "user:12345:678", "User")
+   [Environment]::SetEnvironmentVariable("WEB_EXT_API_SECRET", "<your secret>", "User")
+   ```
+
+   Open a new terminal afterwards so it picks them up.
+
+### Automatic updates
+
+Installed copies update themselves from this GitHub repository. The manifest's
+`gecko.update_url` points to [`updates.json`](updates.json) on the `master` branch,
+which lists every version with a download link to its signed `.xpi`, attached to a
+GitHub release. Firefox and Waterfox check about once a day; to check right away, use
+`about:addons` → gear icon → **Check for Updates**. The repository must stay public,
+because update checks don't log in.
+
+### Releasing a version
+
+1. Bump `version` in `src/manifest.json` (and `package.json`). AMO rejects a version
+   number it has signed before.
+2. Run:
+
+   ```powershell
+   npm run release
+   ```
+
+   This signs the version on AMO (usually a few minutes), saves it as
+   `dist/tubequeue-<version>.xpi`, and adds it to `updates.json` with its SHA-256 hash.
+   If signing succeeded but something after it failed, rerun with
+   `npm run release -- --skip-sign` to reuse the signed file.
+3. Follow the two steps it prints:
+   - commit and push;
+   - create the GitHub release `v<version>` and attach the `.xpi` (the script prints a
+     link that opens the form pre-filled).
+
+### First install on a machine
+
+`about:addons` → gear icon → **Install Add-on From File…** → pick the `.xpi` from a
+GitHub release (0.2.0 or later). Versions before 0.2.0 have no update link, so a
+0.1.0 install has to be replaced by hand once. Installing over it keeps the queue.
+
+**The add-on ID** (`browser_specific_settings.gecko.id` in the manifest) must never
+change. The queue is stored under it, and both AMO and the update check identify the
+add-on by it.
+
 ## Scripts
 
-- `npm run lint` checks the extension with Mozilla's linter
-- `npm run build` creates a zip in `dist/`, ready for signing on addons.mozilla.org
+- `npm start` runs the extension in a temporary Waterfox profile with live reload
+- `npm run lint` checks the extension with Mozilla's linter (self-hosted rules)
+- `npm run build` creates an unsigned zip in `dist/`
+- `npm run sign` only signs on AMO (unlisted) and downloads the `.xpi` into `dist/`
+- `npm run release` signs and adds the version to `updates.json` (see above)

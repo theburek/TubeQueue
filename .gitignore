@@ -1,2 +1,4 @@
 node_modules/
 dist/
+# web-ext sign's local record of the last AMO upload
+.amo-upload-uuid

@@ -1,13 +1,14 @@
 {
   "manifest_version": 3,
   "name": "TubeQueue",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Collapse your YouTube tabs into a single queue. Middle-click a video to enqueue it instead of opening a tab.",
 
   "browser_specific_settings": {
     "gecko": {
-      "id": "tubequeue@local",
+      "id": "{9e0b724d-6608-49e0-afc8-245b8a6f96b9}",
       "strict_min_version": "128.0",
+      "update_url": "https://raw.githubusercontent.com/theburek/TubeQueue/master/updates.json",
       "data_collection_permissions": { "required": ["none"] }
     }
   },
