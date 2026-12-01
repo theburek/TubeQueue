@@ -1,0 +1,22 @@
+{
+  "name": "tubequeue",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Firefox extension: collapse YouTube tabs into a single queue.",
+  "scripts": {
+    "start": "web-ext run",
+    "lint": "web-ext lint",
+    "build": "web-ext build --overwrite-dest"
+  },
+  "webExt": {
+    "sourceDir": "src",
+    "artifactsDir": "dist",
+    "run": {
+      "firefox": "C:\\Program Files\\Waterfox\\waterfox.exe",
+      "startUrl": ["https://www.youtube.com"]
+    }
+  },
+  "devDependencies": {
+    "web-ext": "^8.0.0"
+  }
+}

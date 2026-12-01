@@ -1,0 +1,43 @@
+{
+  "manifest_version": 3,
+  "name": "TubeQueue",
+  "version": "0.1.0",
+  "description": "Collapse your YouTube tabs into a single queue. Middle-click a video to enqueue it instead of opening a tab.",
+
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "tubequeue@local",
+      "strict_min_version": "128.0",
+      "data_collection_permissions": { "required": ["none"] }
+    }
+  },
+
+  "icons": { "48": "icons/icon.svg", "96": "icons/icon.svg" },
+
+  "permissions": ["storage", "menus"],
+  "host_permissions": ["*://*.youtube.com/*"],
+
+  "background": {
+    "scripts": ["lib/yt.js", "background.js"]
+  },
+
+  "content_scripts": [
+    {
+      "matches": ["*://www.youtube.com/*", "*://m.youtube.com/*"],
+      "js": ["lib/yt.js", "overlay.js", "content.js"],
+      "run_at": "document_start"
+    }
+  ],
+
+  "action": {
+    "default_title": "Toggle the TubeQueue panel",
+    "default_icon": "icons/icon.svg"
+  },
+
+  "commands": {
+    "toggle-overlay": {
+      "suggested_key": { "default": "Alt+Shift+Q" },
+      "description": "Toggle the TubeQueue panel"
+    }
+  }
+}

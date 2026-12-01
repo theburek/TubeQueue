@@ -1,0 +1,546 @@
+/* global TQ */
+// In-page queue panel for youtube.com.
+//
+// Design goals:
+//  - Depend on nothing in YouTube's page. The panel is a single custom element
+//    appended to <html>, with everything inside a closed shadow root, so
+//    YouTube's CSS can't reach in and ours can't leak out. No YouTube selectors
+//    are used to place it.
+//  - Never move YouTube's layout: the panel is position:fixed on top of the page.
+//  - Opens when the pointer rests at the left edge of the window; closes when the
+//    pointer leaves it (unless pinned). The toolbar button / Alt+Shift+Q toggle it.
+
+// eslint-disable-next-line no-unused-vars
+const TQOverlay = (() => {
+  const EDGE_PX = 2; // how close to the left edge counts as touching it
+  const OPEN_DWELL_MS = 120; // pointer must rest at the edge this long (avoids accidental opens)
+  const CLOSE_DELAY_MS = 350; // grace period after the pointer leaves the panel
+
+  const CSS = `
+    :host { all: initial; }
+    .panel {
+      --bg: #ffffff; --fg: #0f0f0f; --muted: #606060; --line: #e5e5e5;
+      --hover: #f2f2f2; --accent: #e62117; --current: #fdecea;
+      position: fixed; top: 0; left: 0; bottom: 0;
+      width: 380px; max-width: 90vw;
+      display: flex; flex-direction: column;
+      background: var(--bg); color: var(--fg);
+      font: 13px/1.35 Roboto, "Segoe UI", system-ui, sans-serif;
+      box-shadow: 6px 0 32px rgba(0,0,0,0.6), 1px 0 4px rgba(0,0,0,0.4);
+      transform: translateX(-100%); visibility: hidden;
+      transition: transform 160ms ease, visibility 0s linear 160ms;
+    }
+    .panel.open { transform: none; visibility: visible; transition: transform 160ms ease; }
+    @media (prefers-color-scheme: dark) {
+      .panel {
+        --bg: #212121; --fg: #f1f1f1; --muted: #aaaaaa; --line: #3a3a3a;
+        --hover: #2f2f2f; --accent: #ff4e45; --current: #3a2626;
+      }
+    }
+    * { box-sizing: border-box; }
+
+    .titlebar {
+      display: flex; align-items: center; gap: 8px;
+      padding: 8px 8px 8px 12px;
+      background: #e62117; color: #fff;
+    }
+    h1 {
+      flex: 1; margin: 0; font-size: 16px; font-weight: 600;
+      display: flex; align-items: center; gap: 8px;
+    }
+    .count {
+      display: inline-flex; align-items: center; justify-content: center;
+      min-width: 20px; height: 20px; padding: 0 6px; border-radius: 10px;
+      background: #fff; color: #e62117;
+      font-size: 11px; font-weight: 700; line-height: 1;
+    }
+    .count:empty { display: none; }
+    .pin {
+      width: 28px; height: 28px; padding: 0; border: none; border-radius: 50%;
+      background: transparent; color: #fff;
+      display: grid; place-items: center;
+    }
+    .pin:hover { background: rgba(255, 255, 255, 0.2); }
+    .pin svg {
+      width: 18px; height: 18px; fill: currentColor;
+      transform: rotate(45deg); opacity: 0.8; transition: transform 120ms ease;
+    }
+    .pin[aria-pressed=true] { background: rgba(255, 255, 255, 0.3); }
+    .pin[aria-pressed=true] svg { transform: none; opacity: 1; }
+
+    header {
+      padding: 10px; border-bottom: 1px solid var(--line);
+      display: flex; flex-direction: column; gap: 8px;
+    }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+
+    input[type=search] {
+      width: 100%; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px;
+      background: var(--bg); color: inherit; font: inherit;
+    }
+    button {
+      font: inherit; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px;
+      background: var(--bg); color: inherit; cursor: pointer;
+    }
+    button:hover { background: var(--hover); }
+    button.danger:hover { color: var(--accent); border-color: var(--accent); }
+
+    .list {
+      flex: 1; overflow-y: auto; overscroll-behavior: contain;
+      list-style: none; margin: 0; padding: 4px 0;
+    }
+    .item {
+      display: flex; align-items: center; gap: 8px; padding: 6px 10px; cursor: pointer;
+      border-top: 2px solid transparent; border-bottom: 2px solid transparent;
+    }
+    .item:hover { background: var(--hover); }
+    .item.current { background: var(--current); box-shadow: inset 3px 0 0 var(--accent); }
+    .item.dragging { opacity: 0.4; }
+    .item.drop-before { border-top-color: var(--accent); }
+    .item.drop-after { border-bottom-color: var(--accent); }
+    .thumb {
+      position: relative; flex: none;
+      width: 100px; aspect-ratio: 16 / 9; border-radius: 4px; overflow: hidden;
+      background: var(--line);
+    }
+    .thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
+    /* Watch progress, like YouTube's own: red fill on a dark track along the bottom. */
+    .progress {
+      position: absolute; left: 0; right: 0; bottom: 0; height: 4px;
+      background: rgba(0, 0, 0, 0.6);
+    }
+    .progress[hidden] { display: none; }
+    .progress .bar { height: 100%; background: #e62117; }
+    .meta { flex: 1; min-width: 0; }
+    .title {
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+      overflow: hidden; font-weight: 500;
+    }
+    .channel { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .actions { display: flex; flex-direction: column; gap: 2px; opacity: 0; }
+    .item:hover .actions { opacity: 1; }
+    .actions button { padding: 0 6px; line-height: 20px; }
+    .empty { color: var(--muted); text-align: center; padding: 24px 12px; margin: 0; }
+
+    /* Brief glow along the left edge when a video is caught: as if something
+       just off-screen, where the panel lives, lit up. */
+    .glow {
+      position: fixed; top: 0; left: 0; bottom: 0; width: 28px;
+      background: linear-gradient(to right, rgba(230, 33, 23, 0.75), rgba(230, 33, 23, 0));
+      opacity: 0; pointer-events: none;
+    }
+    .glow.flash { animation: tq-glow 500ms ease-out; }
+    @keyframes tq-glow {
+      0%   { opacity: 0; }
+      15%  { opacity: 1; }
+      100% { opacity: 0; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .glow.flash { animation-duration: 800ms; animation-timing-function: linear; }
+    }
+  `;
+
+  /** Tiny DOM builder (avoids innerHTML, which YouTube's Trusted Types policy may block). */
+  function h(tag, props = {}, ...children) {
+    const el = document.createElement(tag);
+    for (const [k, v] of Object.entries(props)) {
+      if (k === "class") el.className = v;
+      else if (k in el) el[k] = v;
+      else el.setAttribute(k, v);
+    }
+    el.append(...children);
+    return el;
+  }
+
+  // ---------- build ----------
+
+  const host = h("tubequeue-overlay");
+  host.style.cssText =
+    "position:fixed !important; top:0 !important; left:0 !important; width:0 !important;" +
+    "height:0 !important; z-index:2147483647 !important; display:block !important;";
+  const root = host.attachShadow({ mode: "closed" });
+
+  /** Monochrome push-pin icon (Material Icons "push_pin", Apache 2.0); colored via currentColor. */
+  function pinIcon() {
+    const NS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("viewBox", "0 0 24 24");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS(NS, "path");
+    path.setAttribute(
+      "d",
+      "M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"
+    );
+    svg.append(path);
+    return svg;
+  }
+
+  const countEl = h("span", { class: "count", title: "Videos in queue" });
+  const pinBtn = h(
+    "button",
+    { class: "pin", title: "Keep the panel open", ariaLabel: "Pin panel" },
+    pinIcon()
+  );
+  // Note: the "catch middle-clicks" setting (storage key `intercept`, read by
+  // content.js, default on) has no UI for now. It can be re-exposed elsewhere,
+  // e.g. an options page.
+  const searchEl = h("input", {
+    type: "search",
+    placeholder: "Search, or paste a YouTube link + Enter",
+    autocomplete: "off",
+  });
+  const nextBtn = h(
+    "button",
+    { title: "Mark the current video watched and play the next one" },
+    "Done & next ▸"
+  );
+  const gatherBtn = h(
+    "button",
+    { title: "Queue the videos from all other YouTube tabs and close those tabs (pinned tabs are kept)" },
+    "Gather tabs"
+  );
+  const clearBtn = h("button", { class: "danger" }, "Clear…");
+  const listEl = h("ol", { class: "list" });
+  const emptyEl = h(
+    "p",
+    { class: "empty" },
+    "Queue is empty.",
+    h("br"),
+    "Middle-click a video to add it."
+  );
+
+  const panel = h(
+    "aside",
+    { class: "panel" },
+    h("div", { class: "titlebar" }, h("h1", {}, "TubeQueue", countEl), pinBtn),
+    h(
+      "header",
+      {},
+      searchEl,
+      h("div", { class: "row" }, nextBtn, h("div", { class: "row" }, gatherBtn, clearBtn))
+    ),
+    listEl,
+    emptyEl
+  );
+
+  const glow = h("div", { class: "glow" });
+
+  const style = h("style");
+  style.textContent = CSS;
+  root.append(style, glow, panel);
+
+  /** Flash the left-edge glow. Skipped while the panel is open, since the new
+   *  item showing up in the list is feedback enough. */
+  function flash() {
+    if (isOpen) return;
+    glow.classList.remove("flash");
+    void glow.offsetWidth; // restart the animation if it's already running
+    glow.classList.add("flash");
+  }
+  glow.addEventListener("animationend", () => glow.classList.remove("flash"));
+
+  function attach() {
+    if (!host.isConnected) document.documentElement.appendChild(host);
+  }
+  if (document.documentElement) attach();
+  else document.addEventListener("DOMContentLoaded", attach, { once: true });
+
+  // ---------- state & rendering ----------
+
+  const DEFAULT_STATE = { queue: [], currentId: null, intercept: true, progress: {} };
+  let state = { ...DEFAULT_STATE };
+  const send = (type, extra = {}) => browser.runtime.sendMessage({ type, ...extra });
+
+  function matches(item, terms) {
+    const hay = `${item.title || ""} ${item.channel || ""} ${item.videoId}`.toLowerCase();
+    return terms.every((t) => hay.includes(t));
+  }
+
+  /** Watched fraction 0..1, or null if never started. Within the last 10 s counts
+   *  as fully watched (matches where the background stops resuming). */
+  function watchedFraction(videoId) {
+    const p = state.progress?.[videoId];
+    if (!p || p.time < 1 || !(p.duration > 0)) return null;
+    if (p.time > p.duration - 10) return 1;
+    return Math.min(1, p.time / p.duration);
+  }
+
+  function setBar(progressEl, videoId) {
+    const f = watchedFraction(videoId);
+    progressEl.hidden = f === null;
+    if (f !== null) progressEl.firstChild.style.width = `${(f * 100).toFixed(1)}%`;
+  }
+
+  /** Update just the progress bars (cheap; progress changes every few seconds while watching). */
+  function updateBars() {
+    for (const li of listEl.children) setBar(li.querySelector(".progress"), li.dataset.videoId);
+  }
+
+  function itemEl(item, draggable) {
+    const progressEl = h("div", { class: "progress" }, h("div", { class: "bar" }));
+    setBar(progressEl, item.videoId);
+    const li = h(
+      "li",
+      { class: "item", draggable, title: item.title || item.url },
+      h(
+        "div",
+        { class: "thumb" },
+        h("img", { alt: "", loading: "lazy", src: TQ.thumbnail(item.videoId) }),
+        progressEl
+      ),
+      h(
+        "div",
+        { class: "meta" },
+        h("div", { class: "title" }, item.title || item.url),
+        h("div", { class: "channel" }, item.channel || "")
+      ),
+      h(
+        "div",
+        { class: "actions" },
+        h("button", { class: "top", title: "Move to top" }, "⤒"),
+        h("button", { class: "remove", title: "Remove" }, "✕")
+      )
+    );
+    li.dataset.id = item.id;
+    li.dataset.videoId = item.videoId;
+    if (item.id === state.currentId) li.classList.add("current");
+    return li;
+  }
+
+  function render() {
+    const raw = searchEl.value.trim();
+    const terms = raw.toLowerCase().split(/\s+/).filter(Boolean);
+    const filtering = terms.length > 0 && !TQ.parseVideo(raw);
+    const visible = filtering ? state.queue.filter((i) => matches(i, terms)) : state.queue;
+
+    countEl.textContent = state.queue.length || ""; // pill hides itself when empty
+    emptyEl.hidden = state.queue.length > 0;
+    // Reordering a filtered view would be ambiguous, so dragging is off while searching.
+    listEl.replaceChildren(...visible.map((item) => itemEl(item, !filtering)));
+  }
+
+  browser.storage.local.get(DEFAULT_STATE).then((s) => {
+    state = s;
+    render();
+  });
+
+  browser.storage.onChanged.addListener((changes, area) => {
+    if (area !== "local") return;
+    for (const [k, { newValue }] of Object.entries(changes)) state[k] = newValue ?? DEFAULT_STATE[k];
+    const keys = Object.keys(changes);
+    if (keys.length === 1 && keys[0] === "progress") updateBars();
+    else if (!dragId) render(); // don't yank the list out from under an active drag
+  });
+
+  // ---------- open / close ----------
+
+  let isOpen = false;
+  let pinned = false;
+  let dwellTimer = 0;
+  let closeTimer = 0;
+  let dragId = null;
+
+  function setPinned(v) {
+    pinned = v;
+    pinBtn.setAttribute("aria-pressed", String(v));
+  }
+
+  function show({ focus = false } = {}) {
+    clearTimeout(closeTimer);
+    isOpen = true;
+    panel.classList.add("open");
+    if (focus) searchEl.focus();
+  }
+
+  function hide() {
+    clearTimeout(closeTimer);
+    isOpen = false;
+    setPinned(false);
+    panel.classList.remove("open");
+    root.activeElement?.blur();
+  }
+
+  function toggle() {
+    if (isOpen) {
+      hide();
+    } else {
+      setPinned(true); // opened deliberately: stay until closed deliberately
+      show({ focus: true });
+    }
+  }
+
+  function cancelDwell() {
+    clearTimeout(dwellTimer);
+    dwellTimer = 0;
+  }
+
+  document.addEventListener(
+    "mousemove",
+    (e) => {
+      if (isOpen) return;
+      if (e.clientX <= EDGE_PX) {
+        if (!dwellTimer) {
+          dwellTimer = setTimeout(() => {
+            dwellTimer = 0;
+            if (!document.fullscreenElement) show();
+          }, OPEN_DWELL_MS);
+        }
+      } else {
+        cancelDwell();
+      }
+    },
+    { capture: true, passive: true }
+  );
+  // Pointer left the window (e.g. onto a monitor to the left): don't open.
+  document.addEventListener(
+    "mouseout",
+    (e) => {
+      if (!e.relatedTarget) cancelDwell();
+    },
+    true
+  );
+
+  panel.addEventListener("mouseenter", () => clearTimeout(closeTimer));
+  panel.addEventListener("mouseleave", () => {
+    if (pinned || dragId) return;
+    clearTimeout(closeTimer);
+    closeTimer = setTimeout(hide, CLOSE_DELAY_MS);
+  });
+
+  pinBtn.addEventListener("click", () => setPinned(!pinned));
+
+  // ---------- keyboard ----------
+  // Key events from inside the shadow root look (to the page) like they came from
+  // <tubequeue-overlay>, so YouTube would treat typing in our search box as player
+  // shortcuts (k, j, l, f, /, numbers...). This content script loads at
+  // document_start, so our window capture listeners run before YouTube's. We handle
+  // our keys here and stop the event from reaching the page; typing itself still
+  // works because we don't preventDefault.
+  for (const type of ["keydown", "keypress", "keyup"]) {
+    window.addEventListener(
+      type,
+      (e) => {
+        if (!e.composedPath().includes(host)) return;
+        e.stopImmediatePropagation();
+        if (type === "keydown") onKey(e);
+      },
+      true
+    );
+  }
+
+  async function onKey(e) {
+    if (e.key === "Escape") {
+      if (root.activeElement === searchEl && searchEl.value) {
+        searchEl.value = "";
+        render();
+      } else {
+        hide();
+      }
+    } else if (e.key === "Enter" && root.activeElement === searchEl) {
+      const video = TQ.parseVideo(searchEl.value.trim());
+      if (video) {
+        await send("enqueue", { url: video.url });
+        searchEl.value = "";
+        render();
+      }
+    }
+  }
+
+  // ---------- header controls ----------
+
+  searchEl.addEventListener("input", render);
+  nextBtn.addEventListener("click", () => send("next"));
+
+  let gatherLabelTimer = 0;
+  gatherBtn.addEventListener("click", async () => {
+    gatherBtn.disabled = true;
+    clearTimeout(gatherLabelTimer);
+    try {
+      const r = await send("gather");
+      gatherBtn.textContent = r.closed
+        ? `+${r.added} queued, ${r.closed} closed`
+        : "No other tabs";
+    } catch (err) {
+      console.error("TubeQueue: gather failed", err);
+      gatherBtn.textContent = "Gather failed";
+    }
+    gatherBtn.disabled = false;
+    gatherLabelTimer = setTimeout(() => (gatherBtn.textContent = "Gather tabs"), 2500);
+  });
+  clearBtn.addEventListener("click", () => {
+    if (state.queue.length && confirm(`Remove all ${state.queue.length} videos from the queue?`)) {
+      send("clear");
+    }
+  });
+
+  // ---------- list items ----------
+
+  listEl.addEventListener("click", (e) => {
+    const li = e.target.closest(".item");
+    if (!li) return;
+    const id = li.dataset.id;
+    if (e.target.closest(".remove")) send("remove", { id });
+    else if (e.target.closest(".top")) send("moveToTop", { id });
+    else send("play", { id });
+  });
+
+  // Middle-click an item to remove it, like middle-clicking closes a tab.
+  listEl.addEventListener("mousedown", (e) => {
+    if (e.button === 1) e.preventDefault(); // no autoscroll
+  });
+  listEl.addEventListener("auxclick", (e) => {
+    const li = e.target.closest(".item");
+    if (li && e.button === 1) {
+      e.preventDefault();
+      send("remove", { id: li.dataset.id });
+    }
+  });
+
+  // ---------- drag to reorder ----------
+
+  function clearDropMarks() {
+    for (const el of listEl.querySelectorAll(".drop-before, .drop-after")) {
+      el.classList.remove("drop-before", "drop-after");
+    }
+  }
+
+  listEl.addEventListener("dragstart", (e) => {
+    const li = e.target.closest(".item");
+    if (!li) return;
+    dragId = li.dataset.id;
+    li.classList.add("dragging");
+    e.dataTransfer.effectAllowed = "move";
+    e.dataTransfer.setData("text/plain", dragId);
+  });
+
+  listEl.addEventListener("dragover", (e) => {
+    const li = e.target.closest(".item");
+    if (!dragId || !li) return;
+    e.preventDefault();
+    clearDropMarks();
+    if (li.dataset.id === dragId) return;
+    const r = li.getBoundingClientRect();
+    li.classList.add(e.clientY < r.top + r.height / 2 ? "drop-before" : "drop-after");
+  });
+
+  listEl.addEventListener("drop", (e) => {
+    e.preventDefault();
+    const target = listEl.querySelector(".drop-before, .drop-after");
+    if (dragId && target) {
+      const ids = state.queue.map((i) => i.id).filter((id) => id !== dragId);
+      let idx = ids.indexOf(target.dataset.id);
+      if (target.classList.contains("drop-after")) idx += 1;
+      ids.splice(idx, 0, dragId);
+      send("reorder", { ids });
+    }
+    clearDropMarks();
+  });
+
+  listEl.addEventListener("dragend", () => {
+    dragId = null;
+    clearDropMarks();
+    render();
+  });
+
+  return { toggle, show, hide, flash };
+})();

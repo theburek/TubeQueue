@@ -1,0 +1,327 @@
+/* global TQ */
+// Background (event page). The UI lives in the page (overlay.js); this script
+// owns all writes to the queue so concurrent
+// requests (e.g. rapid middle-clicks) can't overwrite each other.
+//
+// storage.local:   { queue: Item[], currentId: string|null, intercept: boolean,
+//                    progress: { [videoId]: { time, duration } } }
+// storage.session: { playerTabId: number }  (forgotten on browser restart)
+//
+// Item = { id, videoId, url, title, channel, addedAt }
+// `progress` is kept in its own key (not on items) because it is written every
+// few seconds while watching; the panel can then update just the bars instead
+// of re-rendering the whole list. It only holds entries for queued videos.
+
+const DEFAULTS = { queue: [], currentId: null, intercept: true, progress: {} };
+
+/** Drop progress entries for videos no longer in the queue. Returns true if any were dropped. */
+function pruneProgress(state) {
+  const queued = new Set(state.queue.map((i) => i.videoId));
+  let pruned = false;
+  for (const id of Object.keys(state.progress)) {
+    if (!queued.has(id)) {
+      delete state.progress[id];
+      pruned = true;
+    }
+  }
+  return pruned;
+}
+
+// ---------- serialized state mutation ----------
+
+let lock = Promise.resolve();
+function withLock(fn) {
+  const run = lock.then(fn);
+  lock = run.catch(() => {});
+  return run;
+}
+
+/** Run fn(state) under the lock, then persist queue/currentId (and progress,
+ *  if removed items left stale entries behind). */
+function mutate(fn) {
+  return withLock(async () => {
+    const state = await browser.storage.local.get(DEFAULTS);
+    const result = (await fn(state)) || {};
+    const write = { queue: state.queue, currentId: state.currentId };
+    if (pruneProgress(state)) write.progress = state.progress;
+    await browser.storage.local.set(write);
+    return result;
+  });
+}
+
+/** Save playback positions ({ videoId, time, duration }[]) for queued videos. */
+function recordProgress(entries) {
+  return withLock(async () => {
+    const state = await browser.storage.local.get(DEFAULTS);
+    const queued = new Set(state.queue.map((i) => i.videoId));
+    let changed = false;
+    for (const e of entries) {
+      if (!queued.has(e.videoId) || !(e.duration > 0)) continue;
+      const time = Math.floor(e.time);
+      const duration = Math.floor(e.duration);
+      const old = state.progress[e.videoId];
+      if (old && old.time === time && old.duration === duration) continue;
+      state.progress[e.videoId] = { time, duration };
+      changed = true;
+    }
+    if (changed) await browser.storage.local.set({ progress: state.progress });
+  });
+}
+
+/** URL to open an item at: its saved position, unless it was barely started or
+ *  already (nearly) finished, in which case from the start. */
+function resumeUrl(item, progress) {
+  const p = progress[item.videoId];
+  if (!p) return item.url;
+  const base = `https://www.youtube.com/watch?v=${item.videoId}`;
+  if (p.time < 5 || p.time > p.duration - 10) return base;
+  return `${base}&t=${p.time}s`;
+}
+
+// ---------- queue operations ----------
+
+/** Append videos to the end of the queue in one write, skipping ones already queued. */
+async function enqueueMany(rawUrls) {
+  const videos = rawUrls.map((u) => TQ.parseVideo(u)).filter(Boolean);
+  const { added, count } = await mutate((s) => {
+    const have = new Set(s.queue.map((i) => i.videoId));
+    const added = [];
+    for (const v of videos) {
+      if (have.has(v.videoId)) continue;
+      have.add(v.videoId);
+      s.queue.push({
+        id: crypto.randomUUID(),
+        videoId: v.videoId,
+        url: v.url,
+        title: null,
+        channel: null,
+        addedAt: Date.now(),
+      });
+      added.push(v.videoId);
+    }
+    return { added, count: s.queue.length };
+  });
+  added.forEach(fetchMeta); // fire and forget
+  return { valid: videos.length, added: added.length, count };
+}
+
+async function enqueue(rawUrl) {
+  const r = await enqueueMany([rawUrl]);
+  if (!r.valid) return { ok: false, reason: "not-a-video" };
+  return { ok: true, duplicate: r.added === 0, count: r.count };
+}
+
+// Regular YouTube pages only: music.youtube.com, studio.youtube.com etc. are left alone.
+const YT_PAGE_PATTERNS = ["*://www.youtube.com/*", "*://m.youtube.com/*", "*://youtube.com/*"];
+
+/** Pull every other YouTube tab into the queue and close it. Video tabs are
+ *  enqueued in tab order (resuming where you left off); non-video YouTube tabs
+ *  are just closed. The tab the request came from stays open and becomes the
+ *  player tab. Pinned tabs are left alone. */
+async function gatherTabs(keepTabId) {
+  const tabs = await browser.tabs.query({ url: YT_PAGE_PATTERNS });
+  tabs.sort((a, b) => a.windowId - b.windowId || a.index - b.index);
+  const others = tabs.filter((t) => t.id !== keepTabId && !t.pinned);
+
+  const found = await Promise.all(
+    others.map(async (t) => {
+      const v = TQ.parseVideo(t.url);
+      if (!v) return null;
+      // Unloaded (discarded) tabs have no content script: they keep their URL
+      // (including any &t=) and get no saved position.
+      const snap = await browser.tabs.sendMessage(t.id, { type: "getPlayback" }).catch(() => null);
+      return { url: v.url, snap: snap?.videoId === v.videoId ? snap : null };
+    })
+  );
+  const videos = found.filter(Boolean);
+
+  const r = await enqueueMany(videos.map((f) => f.url));
+  await recordProgress(videos.map((f) => f.snap).filter(Boolean));
+  if (others.length) await browser.tabs.remove(others.map((t) => t.id));
+  if (keepTabId != null) await setPlayerTab(keepTabId);
+  return { added: r.added, closed: others.length };
+}
+
+async function fetchMeta(videoId) {
+  try {
+    const url = `https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(
+      `https://www.youtube.com/watch?v=${videoId}`
+    )}`;
+    const r = await fetch(url);
+    if (!r.ok) return;
+    const data = await r.json();
+    await mutate((s) => {
+      for (const item of s.queue) {
+        if (item.videoId === videoId) {
+          item.title = data.title || item.title;
+          item.channel = data.author_name || item.channel;
+        }
+      }
+    });
+  } catch (e) {
+    console.warn("TubeQueue: metadata fetch failed", videoId, e);
+  }
+}
+
+// ---------- player tab ----------
+
+async function getPlayerTab() {
+  const { playerTabId } = await browser.storage.session.get("playerTabId");
+  if (playerTabId != null) {
+    try {
+      return await browser.tabs.get(playerTabId);
+    } catch {
+      /* tab is gone */
+    }
+  }
+  return null;
+}
+
+async function setPlayerTab(tabId) {
+  await browser.storage.session.set({ playerTabId: tabId });
+}
+
+/** Open an item in a tab. `fromTabId` is the YouTube tab the request came
+ *  from (the overlay lives in the page), and it becomes the player tab.
+ *  Otherwise use the existing player tab, or open a new one. */
+async function openInPlayer(item, fromTabId) {
+  const { progress } = await browser.storage.local.get({ progress: {} });
+  const url = resumeUrl(item, progress);
+  let tab = null;
+  if (fromTabId != null) tab = await browser.tabs.get(fromTabId).catch(() => null);
+  if (!tab) tab = await getPlayerTab();
+  if (tab) {
+    await browser.tabs.update(tab.id, { url, active: true });
+    await browser.windows.update(tab.windowId, { focused: true });
+    await setPlayerTab(tab.id);
+  } else {
+    const created = await browser.tabs.create({ url, active: true });
+    await setPlayerTab(created.id);
+  }
+}
+
+async function play(id, fromTabId) {
+  const item = await mutate((s) => {
+    const it = s.queue.find((i) => i.id === id);
+    if (it) s.currentId = it.id;
+    return it ? { item: it } : {};
+  });
+  if (item.item) await openInPlayer(item.item, fromTabId);
+}
+
+/** Remove the current item (watched) and play whatever comes after it. */
+async function finishCurrentAndAdvance(fromTabId) {
+  const { next } = await mutate((s) => {
+    const idx = s.queue.findIndex((i) => i.id === s.currentId);
+    if (idx === -1) {
+      // Nothing playing: start from the top.
+      s.currentId = s.queue[0]?.id ?? null;
+      return { next: s.queue[0] };
+    }
+    s.queue.splice(idx, 1);
+    const nxt = s.queue[idx] ?? null;
+    s.currentId = nxt ? nxt.id : null;
+    return { next: nxt };
+  });
+  if (next) await openInPlayer(next, fromTabId);
+}
+
+async function onVideoEnded(videoId, tabId) {
+  const player = await getPlayerTab();
+  if (!player || player.id !== tabId) return; // only the player tab auto-advances
+  const { queue, currentId } = await browser.storage.local.get(DEFAULTS);
+  const current = queue.find((i) => i.id === currentId);
+  if (!current || current.videoId !== videoId) return; // user navigated elsewhere
+  await finishCurrentAndAdvance(tabId);
+}
+
+// ---------- messaging ----------
+
+browser.runtime.onMessage.addListener((msg, sender) => {
+  switch (msg?.type) {
+    case "enqueue":
+      return enqueue(msg.url);
+    case "progress":
+      return recordProgress([msg]);
+    case "ended":
+      return onVideoEnded(msg.videoId, sender.tab?.id);
+    case "play":
+      return play(msg.id, sender.tab?.id);
+    case "next":
+      return finishCurrentAndAdvance(sender.tab?.id);
+    case "gather":
+      return gatherTabs(sender.tab?.id);
+    case "remove":
+      return mutate((s) => {
+        s.queue = s.queue.filter((i) => i.id !== msg.id);
+        if (s.currentId === msg.id) s.currentId = null;
+      });
+    case "moveToTop":
+      return mutate((s) => {
+        const idx = s.queue.findIndex((i) => i.id === msg.id);
+        if (idx > 0) s.queue.unshift(...s.queue.splice(idx, 1));
+      });
+    case "reorder":
+      return mutate((s) => {
+        const byId = new Map(s.queue.map((i) => [i.id, i]));
+        const ordered = msg.ids.map((id) => byId.get(id)).filter(Boolean);
+        const rest = s.queue.filter((i) => !msg.ids.includes(i.id)); // added meanwhile
+        s.queue = [...ordered, ...rest];
+      });
+    case "clear":
+      return mutate((s) => {
+        s.queue = [];
+        s.currentId = null;
+      });
+    default:
+      return undefined;
+  }
+});
+
+// ---------- toolbar button, context menu, tab cleanup ----------
+
+/** Toggle the in-page panel in the active tab. On a non-YouTube tab (no content
+ *  script to answer), jump to the player tab, or open YouTube. */
+async function toggleOverlay() {
+  const [active] = await browser.tabs.query({ active: true, lastFocusedWindow: true });
+  try {
+    if (active && (await browser.tabs.sendMessage(active.id, { type: "toggleOverlay" }))) return;
+  } catch {
+    /* not a YouTube page */
+  }
+  const player = await getPlayerTab();
+  if (player) {
+    await browser.tabs.update(player.id, { active: true });
+    await browser.windows.update(player.windowId, { focused: true });
+  } else {
+    await browser.tabs.create({ url: "https://www.youtube.com/" });
+  }
+}
+
+browser.action.onClicked.addListener(toggleOverlay);
+browser.commands.onCommand.addListener((cmd) => {
+  if (cmd === "toggle-overlay") toggleOverlay();
+});
+
+browser.runtime.onInstalled.addListener(() => {
+  browser.menus.create({
+    id: "tq-add-link",
+    title: "Add to TubeQueue",
+    contexts: ["link"],
+    targetUrlPatterns: ["*://*.youtube.com/*", "*://youtu.be/*"],
+  });
+});
+
+browser.menus.onClicked.addListener(async (info, tab) => {
+  if (info.menuItemId !== "tq-add-link" || !info.linkUrl) return;
+  const r = await enqueue(info.linkUrl);
+  // Glow on the page it was added from, if that's a YouTube page (others have no content script).
+  if (r.ok && !r.duplicate && tab?.id != null) {
+    browser.tabs.sendMessage(tab.id, { type: "flash" }).catch(() => {});
+  }
+});
+
+browser.tabs.onRemoved.addListener(async (tabId) => {
+  const { playerTabId } = await browser.storage.session.get("playerTabId");
+  if (playerTabId === tabId) await browser.storage.session.remove("playerTabId");
+});
