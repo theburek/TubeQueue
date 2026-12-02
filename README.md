@@ -40,13 +40,23 @@ profile instead:
 | Move-to-top button (on hover) | Move to top |
 | Copy button (on hover) | Copy the video's link |
 | Undo / redo arrows in the title bar | Undo or redo queue changes (adding, removing, reordering, clearing, gathering); up to 50 steps, kept until the browser closes |
-| Opening the panel | The list scrolls to show the video this tab is on, if it's queued |
+| Opening the panel | The list centers on the video this tab is on, if it's queued, and highlights it (this follows Back/Forward and links inside YouTube) |
 | Paste a YouTube link in the search box + Enter | Add it |
 | **Done & next** | Remove the current video and play the next one |
 | **Gather tabs** | Queue the videos from all other YouTube tabs (all windows, in tab order, resuming where each was) and close them. Non-video YouTube tabs are just closed. The current tab stays; pinned tabs are left alone |
 
 **Player tab:** whichever YouTube tab you play something from becomes the player tab.
-When a video ends there, it is removed from the queue and the next one starts.
+When a queued video ends there, it is removed from the queue and the next one starts.
+
+**Where new videos go:** a video added from the page of a queued video is placed right
+after that video and after the videos already added from it (and from those, and so
+on), like tab-tree extensions do, so related videos stay together. Videos added from
+anywhere else go to the end. Removing an entry hands its "children" to its own parent.
+
+**Age:** the 5 most recently added entries have a lighter background, brightest for the
+newest. Entries added more than 10 days ago look faded, and entries older than 30 days
+are removed when the browser starts (except one that's playing). That removal can be
+undone like any other change.
 
 **Resume:** while you watch a queued video (in any YouTube tab), its position is saved
 every few seconds and on pause, seek or leaving the page. Playing it from the queue

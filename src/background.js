@@ -9,7 +9,10 @@
 // storage.session: { playerTabId: number, undoStack: Item[][], redoStack: Item[][] }
 //                  (forgotten on browser restart)
 //
-// Item = { id, videoId, url, title, channel, addedAt }
+// Item = { id, videoId, url, title, channel, addedAt, parentId }
+// `parentId` links an item to the queued video whose page it was opened from,
+// forming a tree like tab-tree extensions do; new children go after their
+// parent's existing descendants, so related videos cluster together.
 // `progress` is kept in its own key (not on items) because it is written every
 // few seconds while watching; the panel can then update just the bars instead
 // of re-rendering the whole list. Positions are only recorded for queued videos,
@@ -47,6 +50,22 @@ function withLock(fn) {
 /** Identity of the queue's contents and order (ignores titles etc.). */
 const shape = (queue) => queue.map((i) => i.id).join(",");
 
+/** After items were removed, point their children at the nearest surviving
+ *  ancestor (like closing a tab in a tab tree), so clusters stay connected. */
+function reparentOrphans(before, queue) {
+  const present = new Set(queue.map((i) => i.id));
+  const parentOf = new Map(before.map((i) => [i.id, i.parentId ?? null]));
+  for (const item of queue) {
+    let p = item.parentId ?? null;
+    const seen = new Set();
+    while (p && !present.has(p) && !seen.has(p)) {
+      seen.add(p);
+      p = parentOf.get(p) ?? null;
+    }
+    item.parentId = p && present.has(p) ? p : null;
+  }
+}
+
 /** Run fn(state) under the lock, then persist queue/currentId. If the queue
  *  gained, lost or reordered items, the previous queue becomes an undo step.
  *  (Title lookups and playing don't change the shape, so they don't.) */
@@ -55,6 +74,7 @@ function mutate(fn) {
     const state = await browser.storage.local.get(DEFAULTS);
     const before = structuredClone(state.queue);
     const result = (await fn(state)) || {};
+    reparentOrphans(before, state.queue);
     await browser.storage.local.set({ queue: state.queue, currentId: state.currentId });
     if (shape(before) !== shape(state.queue)) await pushHistory(before);
     return result;
@@ -108,17 +128,45 @@ function stepHistory(from) {
   });
 }
 
-// Undo history lives in storage.session, which a browser restart or an
-// extension update clears; reset the panel's button state to match.
-browser.runtime.onStartup.addListener(() =>
-  browser.storage.local.set({ history: { undo: 0, redo: 0 } })
-);
+// ---------- queue maintenance ----------
 
-/** Save playback positions ({ videoId, time, duration }[]) for queued videos. */
-function recordProgress(entries) {
+const DAY_MS = 24 * 60 * 60 * 1000;
+const MAX_AGE_DAYS = 30; // entries added longer ago are removed at browser startup
+
+/** Give entries without an `addedAt` the current time, and (at startup) remove
+ *  entries older than MAX_AGE_DAYS. The removal is a normal, undoable change. */
+function maintainQueue({ removeOld }) {
+  const now = Date.now();
+  return mutate((s) => {
+    for (const item of s.queue) item.addedAt ??= now;
+    if (removeOld) {
+      const cutoff = now - MAX_AGE_DAYS * DAY_MS;
+      s.queue = s.queue.filter((i) => i.addedAt >= cutoff || i.id === s.currentId);
+    }
+  });
+}
+
+// Undo history lives in storage.session, which a browser restart or an
+// extension update clears; reset the panel's button state to match first.
+browser.runtime.onStartup.addListener(async () => {
+  await browser.storage.local.set({ history: { undo: 0, redo: 0 } });
+  await maintainQueue({ removeOld: true });
+});
+
+/** Save playback positions ({ videoId, time, duration }[]) for queued videos.
+ *  With `markCurrent` (a live report from a page that's playing it), that video
+ *  also becomes the current item, however the page got there (the panel, Back,
+ *  a link inside YouTube...). */
+function recordProgress(entries, { markCurrent = false } = {}) {
   return withLock(async () => {
     const state = await browser.storage.local.get(DEFAULTS);
     const queued = new Set(state.queue.map((i) => i.videoId));
+    if (markCurrent && entries.length === 1) {
+      const item = state.queue.find((i) => i.videoId === entries[0].videoId);
+      if (item && item.id !== state.currentId) {
+        await browser.storage.local.set({ currentId: item.id });
+      }
+    }
     let changed = false;
     for (const e of entries) {
       if (!queued.has(e.videoId) || !(e.duration > 0)) continue;
@@ -148,23 +196,50 @@ function resumeUrl(item, progress) {
 
 // ---------- queue operations ----------
 
-/** Append videos to the end of the queue in one write, skipping ones already queued. */
-async function enqueueMany(rawUrls) {
+/** True if `item` is a descendant of the item with id `ancestorId`. */
+function isDescendant(item, ancestorId, byId) {
+  const seen = new Set();
+  let p = item.parentId;
+  while (p && !seen.has(p)) {
+    if (p === ancestorId) return true;
+    seen.add(p);
+    p = byId.get(p)?.parentId;
+  }
+  return false;
+}
+
+/** Where a new child of `parent` goes: after the parent and after any of its
+ *  descendants that directly follow it, so related videos stay together. */
+function childInsertIndex(queue, parent) {
+  const byId = new Map(queue.map((i) => [i.id, i]));
+  let i = queue.indexOf(parent) + 1;
+  while (i < queue.length && isDescendant(queue[i], parent.id, byId)) i++;
+  return i;
+}
+
+/** Add videos in one write, skipping ones already queued. If `fromVideoId` (the
+ *  video of the page they were opened from) is queued, they become its children
+ *  and go after its existing descendants; otherwise they go to the end. */
+async function enqueueMany(rawUrls, { fromVideoId = null } = {}) {
   const videos = rawUrls.map((u) => TQ.parseVideo(u)).filter(Boolean);
   const { added, count } = await mutate((s) => {
     const have = new Set(s.queue.map((i) => i.videoId));
+    const parent = fromVideoId ? s.queue.find((i) => i.videoId === fromVideoId) : null;
     const added = [];
     for (const v of videos) {
       if (have.has(v.videoId)) continue;
       have.add(v.videoId);
-      s.queue.push({
+      const item = {
         id: crypto.randomUUID(),
         videoId: v.videoId,
         url: v.url,
         title: null,
         channel: null,
         addedAt: Date.now(),
-      });
+        parentId: parent?.id ?? null,
+      };
+      if (parent) s.queue.splice(childInsertIndex(s.queue, parent), 0, item);
+      else s.queue.push(item);
       added.push(v.videoId);
     }
     return { added, count: s.queue.length };
@@ -173,8 +248,8 @@ async function enqueueMany(rawUrls) {
   return { valid: videos.length, added: added.length, count };
 }
 
-async function enqueue(rawUrl) {
-  const r = await enqueueMany([rawUrl]);
+async function enqueue(rawUrl, fromVideoId = null) {
+  const r = await enqueueMany([rawUrl], { fromVideoId });
   if (!r.valid) return { ok: false, reason: "not-a-video" };
   return { ok: true, duplicate: r.added === 0, count: r.count };
 }
@@ -277,10 +352,13 @@ async function play(id, fromTabId) {
   if (item.item) await openInPlayer(item.item, fromTabId);
 }
 
-/** Remove the current item (watched) and play whatever comes after it. */
-async function finishCurrentAndAdvance(fromTabId) {
+/** Remove the watched item and play whatever comes after it. The watched item
+ *  is the queued video `videoId` (what the tab is actually showing) if given,
+ *  otherwise the stored current item. */
+async function finishCurrentAndAdvance(fromTabId, videoId = null) {
   const { next } = await mutate((s) => {
-    const idx = s.queue.findIndex((i) => i.id === s.currentId);
+    let idx = videoId ? s.queue.findIndex((i) => i.videoId === videoId) : -1;
+    if (idx === -1) idx = s.queue.findIndex((i) => i.id === s.currentId);
     if (idx === -1) {
       // Nothing playing: start from the top.
       s.currentId = s.queue[0]?.id ?? null;
@@ -317,10 +395,9 @@ async function removeItem(id, tabId, pageVideoId) {
 async function onVideoEnded(videoId, tabId) {
   const player = await getPlayerTab();
   if (!player || player.id !== tabId) return; // only the player tab auto-advances
-  const { queue, currentId } = await browser.storage.local.get(DEFAULTS);
-  const current = queue.find((i) => i.id === currentId);
-  if (!current || current.videoId !== videoId) return; // user navigated elsewhere
-  await finishCurrentAndAdvance(tabId);
+  const { queue } = await browser.storage.local.get(DEFAULTS);
+  if (!queue.some((i) => i.videoId === videoId)) return; // a video that isn't queued
+  await finishCurrentAndAdvance(tabId, videoId);
 }
 
 // ---------- messaging ----------
@@ -328,15 +405,15 @@ async function onVideoEnded(videoId, tabId) {
 browser.runtime.onMessage.addListener((msg, sender) => {
   switch (msg?.type) {
     case "enqueue":
-      return enqueue(msg.url);
+      return enqueue(msg.url, msg.fromVideoId ?? null);
     case "progress":
-      return recordProgress([msg]);
+      return recordProgress([msg], { markCurrent: true });
     case "ended":
       return onVideoEnded(msg.videoId, sender.tab?.id);
     case "play":
       return play(msg.id, sender.tab?.id);
     case "next":
-      return finishCurrentAndAdvance(sender.tab?.id);
+      return finishCurrentAndAdvance(sender.tab?.id, msg.pageVideoId ?? null);
     case "gather":
       return gatherTabs(sender.tab?.id);
     case "copyText":
@@ -399,6 +476,7 @@ browser.commands.onCommand.addListener((cmd) => {
 
 browser.runtime.onInstalled.addListener(() => {
   browser.storage.local.set({ history: { undo: 0, redo: 0 } }); // session (and its history) was cleared
+  maintainQueue({ removeOld: false }); // backfill timestamps for entries from older versions
   browser.menus.create({
     id: "tq-add-link",
     title: "Add to TubeQueue",
@@ -409,7 +487,8 @@ browser.runtime.onInstalled.addListener(() => {
 
 browser.menus.onClicked.addListener(async (info, tab) => {
   if (info.menuItemId !== "tq-add-link" || !info.linkUrl) return;
-  const r = await enqueue(info.linkUrl);
+  // tab.url is readable for YouTube tabs (host permission); elsewhere it's undefined.
+  const r = await enqueue(info.linkUrl, TQ.parseVideo(tab?.url ?? "")?.videoId ?? null);
   // Glow on the page it was added from, if that's a YouTube page (others have no content script).
   if (r.ok && !r.duplicate && tab?.id != null) {
     browser.tabs.sendMessage(tab.id, { type: "flash" }).catch(() => {});

@@ -21,6 +21,7 @@ const TQOverlay = (() => {
     .panel {
       --bg: #ffffff; --fg: #0f0f0f; --muted: #606060; --line: #e5e5e5;
       --hover: #f2f2f2; --accent: #e62117; --current: #fdecea;
+      --recent-rgb: 0, 0, 0; --recent-k: 0.5; /* white wouldn't show on the light theme */
       position: fixed; top: 0; left: 0; bottom: 0;
       width: 380px; max-width: 90vw;
       display: flex; flex-direction: column;
@@ -35,6 +36,7 @@ const TQOverlay = (() => {
       .panel {
         --bg: #212121; --fg: #f1f1f1; --muted: #aaaaaa; --line: #3a3a3a;
         --hover: #2f2f2f; --accent: #ff4e45; --current: #3a2626;
+        --recent-rgb: 255, 255, 255; --recent-k: 1;
       }
     }
     * { box-sizing: border-box; }
@@ -93,6 +95,14 @@ const TQOverlay = (() => {
       display: flex; align-items: center; gap: 8px; padding: 6px 10px; cursor: pointer;
       border-top: 2px solid transparent; border-bottom: 2px solid transparent;
     }
+    /* The five most recently added entries, newest brightest. */
+    .item.recent-1 { background: rgba(var(--recent-rgb), calc(0.16 * var(--recent-k))); }
+    .item.recent-2 { background: rgba(var(--recent-rgb), calc(0.125 * var(--recent-k))); }
+    .item.recent-3 { background: rgba(var(--recent-rgb), calc(0.09 * var(--recent-k))); }
+    .item.recent-4 { background: rgba(var(--recent-rgb), calc(0.06 * var(--recent-k))); }
+    .item.recent-5 { background: rgba(var(--recent-rgb), calc(0.03 * var(--recent-k))); }
+    /* Entries added more than 10 days ago look faded. */
+    .item.old .thumb, .item.old .meta { opacity: 0.8; }
     .item:hover { background: var(--hover); }
     .item.current { background: var(--current); box-shadow: inset 3px 0 0 var(--accent); }
     .item.dragging { opacity: 0.4; }
@@ -305,7 +315,24 @@ const TQOverlay = (() => {
     for (const li of listEl.children) setBar(li.querySelector(".progress"), li.dataset.videoId);
   }
 
-  function itemEl(item, draggable) {
+  const RECENT_COUNT = 5;
+  const FADE_AFTER_MS = 10 * 24 * 60 * 60 * 1000; // entries older than 10 days look faded
+
+  /** Map of item id → 1..5 for the most recently added entries (1 = newest). */
+  function recentRanks(queue) {
+    const newest = queue
+      .map((item, index) => ({ item, index }))
+      .sort((a, b) => (b.item.addedAt ?? 0) - (a.item.addedAt ?? 0) || b.index - a.index)
+      .slice(0, RECENT_COUNT);
+    return new Map(newest.map(({ item }, n) => [item.id, n + 1]));
+  }
+
+  /** Item to highlight: the video this page is on, if it's queued (so the
+   *  highlight follows Back/Forward and links inside YouTube); otherwise the
+   *  stored current item. Set by render(). */
+  let highlightId = null;
+
+  function itemEl(item, draggable, recentRank, now) {
     const progressEl = h("div", { class: "progress" }, h("div", { class: "bar" }));
     setBar(progressEl, item.videoId);
     const li = h(
@@ -333,7 +360,9 @@ const TQOverlay = (() => {
     );
     li.dataset.id = item.id;
     li.dataset.videoId = item.videoId;
-    if (item.id === state.currentId) li.classList.add("current");
+    if (item.id === highlightId) li.classList.add("current");
+    if (recentRank) li.classList.add(`recent-${recentRank}`);
+    if (item.addedAt && now - item.addedAt > FADE_AFTER_MS) li.classList.add("old");
     return li;
   }
 
@@ -347,7 +376,14 @@ const TQOverlay = (() => {
     emptyEl.hidden = state.queue.length > 0;
     updateHistoryButtons();
     // Reordering a filtered view would be ambiguous, so dragging is off while searching.
-    listEl.replaceChildren(...visible.map((item) => itemEl(item, !filtering)));
+    const pageVid = pageVideoId();
+    const viewing = pageVid && state.queue.find((i) => i.videoId === pageVid);
+    highlightId = viewing ? viewing.id : state.currentId;
+    const ranks = recentRanks(state.queue); // over the whole queue, not just search hits
+    const now = Date.now();
+    listEl.replaceChildren(
+      ...visible.map((item) => itemEl(item, !filtering, ranks.get(item.id), now))
+    );
   }
 
   function updateHistoryButtons() {
@@ -363,27 +399,29 @@ const TQOverlay = (() => {
     return TQ.parseVideo(location.href)?.videoId ?? null;
   }
 
-  /** Scroll the list just enough that this page's video (if queued) is fully
-   *  visible. Done by hand rather than scrollIntoView(), which could also scroll
-   *  YouTube's page. */
+  /** Scroll the list so this page's video (if queued) sits in the middle, with
+   *  what comes before and after it visible around it. (The browser clamps at
+   *  the list's ends.) Done by hand rather than scrollIntoView(), which could
+   *  also scroll YouTube's page. */
   function scrollToViewing() {
     const id = pageVideoId();
     const li = id && [...listEl.children].find((el) => el.dataset.videoId === id);
     if (!li) return;
-    const margin = 4;
     const top = li.offsetTop - listEl.offsetTop; // both relative to the panel
-    const bottom = top + li.offsetHeight;
-    if (top - margin < listEl.scrollTop) listEl.scrollTop = top - margin;
-    else if (bottom + margin > listEl.scrollTop + listEl.clientHeight) {
-      listEl.scrollTop = bottom + margin - listEl.clientHeight;
-    }
+    listEl.scrollTop = top + li.offsetHeight / 2 - listEl.clientHeight / 2;
   }
 
-  // YouTube navigates between videos without reloading the page; it fires this
-  // event when it's done. (If it ever stops, the list still scrolls when the panel opens.)
-  window.addEventListener("yt-navigate-finish", () => {
+  // YouTube navigates between videos (links, Back/Forward) without reloading the
+  // page; it fires this event when it's done. Update the highlight and scroll.
+  // popstate covers Back/Forward if YouTube's event ever goes away; opening the
+  // panel re-renders anyway.
+  function onPageNavigated() {
+    if (dragId) return;
+    render();
     if (isOpen) scrollToViewing();
-  });
+  }
+  window.addEventListener("yt-navigate-finish", onPageNavigated);
+  window.addEventListener("popstate", onPageNavigated);
 
   browser.storage.local.get(DEFAULT_STATE).then((s) => {
     state = s;
@@ -416,6 +454,7 @@ const TQOverlay = (() => {
     clearTimeout(closeTimer);
     isOpen = true;
     panel.classList.add("open");
+    if (!dragId) render(); // the page may have changed videos since the last render
     scrollToViewing();
     if (focus) searchEl.focus();
   }
@@ -519,7 +558,7 @@ const TQOverlay = (() => {
   // ---------- header controls ----------
 
   searchEl.addEventListener("input", render);
-  nextBtn.addEventListener("click", () => send("next"));
+  nextBtn.addEventListener("click", () => send("next", { pageVideoId: pageVideoId() }));
 
   let gatherLabelTimer = 0;
   gatherBtn.addEventListener("click", async () => {

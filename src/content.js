@@ -87,7 +87,8 @@
     e.stopImmediatePropagation();
 
     browser.runtime
-      .sendMessage({ type: "enqueue", url: video.url })
+      // fromVideoId: the page it was opened from, so it lands next to related videos.
+      .sendMessage({ type: "enqueue", url: video.url, fromVideoId: TQ.parseVideo(location.href)?.videoId ?? null })
       .then((r) => {
         if (!r?.ok) return;
         // New video: the edge glow is the feedback. Duplicate: say so explicitly.
