@@ -21,7 +21,6 @@ const TQOverlay = (() => {
     .panel {
       --bg: #ffffff; --fg: #0f0f0f; --muted: #606060; --line: #e5e5e5;
       --hover: #f2f2f2; --accent: #e62117; --current: #fdecea;
-      --recent-rgb: 0, 0, 0; --recent-k: 0.5; /* white wouldn't show on the light theme */
       position: fixed; top: 0; left: 0; bottom: 0;
       width: 380px; max-width: 90vw;
       display: flex; flex-direction: column;
@@ -35,15 +34,13 @@ const TQOverlay = (() => {
     @media (prefers-color-scheme: dark) {
       .panel {
         --bg: #212121; --fg: #f1f1f1; --muted: #aaaaaa; --line: #3a3a3a;
-        --hover: #2f2f2f; --accent: #ff4e45; --current: #3a2626;
-        --recent-rgb: 255, 255, 255; --recent-k: 1;
-      }
+        --hover: #2f2f2f; --accent: #ff4e45; --current: #3a2626;      }
     }
     * { box-sizing: border-box; }
 
     .titlebar {
       display: flex; align-items: center; gap: 8px;
-      padding: 8px 8px 8px 12px;
+      padding: 8px 8px 8px 6px;
       background: #e62117; color: #fff;
     }
     h1 {
@@ -86,6 +83,11 @@ const TQOverlay = (() => {
     }
     button:hover { background: var(--hover); }
     button.danger:hover { color: var(--accent); border-color: var(--accent); }
+    button.with-icon { display: inline-flex; align-items: center; gap: 5px; padding-left: 7px; }
+    button.with-icon svg { width: 16px; height: 16px; fill: currentColor; flex: none; }
+    /* "Done & next" gets a slight green tint to stand out. */
+    button.go { background: rgba(46, 157, 72, 0.14); border-color: rgba(46, 157, 72, 0.45); }
+    button.go:hover { background: rgba(46, 157, 72, 0.26); }
 
     .list {
       flex: 1; overflow-y: auto; overscroll-behavior: contain;
@@ -95,12 +97,20 @@ const TQOverlay = (() => {
       display: flex; align-items: center; gap: 8px; padding: 6px 10px; cursor: pointer;
       border-top: 2px solid transparent; border-bottom: 2px solid transparent;
     }
-    /* The five most recently added entries, newest brightest. */
-    .item.recent-1 { background: rgba(var(--recent-rgb), calc(0.16 * var(--recent-k))); }
-    .item.recent-2 { background: rgba(var(--recent-rgb), calc(0.125 * var(--recent-k))); }
-    .item.recent-3 { background: rgba(var(--recent-rgb), calc(0.09 * var(--recent-k))); }
-    .item.recent-4 { background: rgba(var(--recent-rgb), calc(0.06 * var(--recent-k))); }
-    .item.recent-5 { background: rgba(var(--recent-rgb), calc(0.03 * var(--recent-k))); }
+    /* The five most recently added entries: a red glow along the right edge,
+       twice as wide as the edge glow shown when adding, fading from the newest. */
+    .item { position: relative; }
+    .item.fresh::after {
+      content: ""; position: absolute; top: 0; right: 0; bottom: 0; width: 56px;
+      background: linear-gradient(to left, rgba(230, 33, 23, 0.75), rgba(230, 33, 23, 0));
+      pointer-events: none;
+    }
+    .item.recent-1::after { opacity: 1; }
+    .item.recent-2::after { opacity: 0.8; }
+    .item.recent-3::after { opacity: 0.6; }
+    .item.recent-4::after { opacity: 0.4; }
+    .item.recent-5::after { opacity: 0.2; }
+    .actions { position: relative; z-index: 1; } /* buttons stay above the glow */
     /* Entries added more than 10 days ago look faded. */
     .item.old .thumb, .item.old .meta { opacity: 0.8; }
     .item:hover { background: var(--hover); }
@@ -183,6 +193,10 @@ const TQOverlay = (() => {
     copy: "M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z",
     check: "M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z",
     close: "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z",
+    home: "M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z",
+    next: "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z", // skip_next: play with a bar at the tip
+    merge: "M17 20.41L18.41 19 15 15.59 13.59 17 17 20.41zM7.5 8H11v5.59L5.59 19 7 20.41l6-6V8h3.5L12 3.5 7.5 8z", // merge_type
+    trash: "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z",
     undo: "M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z",
     redo: "M18.4 10.6C16.55 8.99 14.15 8 11.5 8c-4.65 0-8.58 3.03-9.96 7.22L3.9 16c1.05-3.19 4.05-5.5 7.6-5.5 1.95 0 3.73.72 5.12 1.88L13 16h9V7l-3.6 3.6z",
   };
@@ -222,17 +236,28 @@ const TQOverlay = (() => {
     placeholder: "Search, or paste a YouTube link + Enter",
     autocomplete: "off",
   });
+  const homeBtn = h(
+    "button",
+    { class: "tb", title: "YouTube home page", ariaLabel: "YouTube home page" },
+    icon("home")
+  );
   const nextBtn = h(
     "button",
-    { title: "Mark the current video watched and play the next one" },
-    "Done & next ▸"
+    { class: "with-icon go", title: "Mark the current video watched and play the next one" },
+    icon("next"),
+    "Done & next"
   );
+  const gatherLabel = h("span", {}, "Gather tabs");
   const gatherBtn = h(
     "button",
-    { title: "Queue the videos from all other YouTube tabs and close those tabs (pinned tabs are kept)" },
-    "Gather tabs"
+    {
+      class: "with-icon",
+      title: "Queue the videos from all other YouTube tabs and close those tabs (pinned tabs are kept)",
+    },
+    icon("merge"),
+    gatherLabel
   );
-  const clearBtn = h("button", { class: "danger" }, "Clear…");
+  const clearBtn = h("button", { class: "with-icon danger" }, icon("trash"), "Clear…");
   const listEl = h("ol", { class: "list" });
   const emptyEl = h(
     "p",
@@ -245,7 +270,15 @@ const TQOverlay = (() => {
   const panel = h(
     "aside",
     { class: "panel" },
-    h("div", { class: "titlebar" }, h("h1", {}, "TubeQueue", countEl), undoBtn, redoBtn, pinBtn),
+    h(
+      "div",
+      { class: "titlebar" },
+      homeBtn,
+      h("h1", {}, "TubeQueue", countEl),
+      undoBtn,
+      redoBtn,
+      pinBtn
+    ),
     h(
       "header",
       {},
@@ -361,7 +394,7 @@ const TQOverlay = (() => {
     li.dataset.id = item.id;
     li.dataset.videoId = item.videoId;
     if (item.id === highlightId) li.classList.add("current");
-    if (recentRank) li.classList.add(`recent-${recentRank}`);
+    if (recentRank) li.classList.add("fresh", `recent-${recentRank}`);
     if (item.addedAt && now - item.addedAt > FADE_AFTER_MS) li.classList.add("old");
     return li;
   }
@@ -566,15 +599,18 @@ const TQOverlay = (() => {
     clearTimeout(gatherLabelTimer);
     try {
       const r = await send("gather");
-      gatherBtn.textContent = r.closed
+      gatherLabel.textContent = r.closed
         ? `+${r.added} queued, ${r.closed} closed`
         : "No other tabs";
     } catch (err) {
       console.error("TubeQueue: gather failed", err);
-      gatherBtn.textContent = "Gather failed";
+      gatherLabel.textContent = "Gather failed";
     }
     gatherBtn.disabled = false;
-    gatherLabelTimer = setTimeout(() => (gatherBtn.textContent = "Gather tabs"), 2500);
+    gatherLabelTimer = setTimeout(() => (gatherLabel.textContent = "Gather tabs"), 2500);
+  });
+  homeBtn.addEventListener("click", () => {
+    location.href = "https://www.youtube.com/";
   });
   clearBtn.addEventListener("click", () => {
     if (state.queue.length && confirm(`Remove all ${state.queue.length} videos from the queue?`)) {

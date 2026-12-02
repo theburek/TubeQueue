@@ -39,6 +39,7 @@ profile instead:
 | Middle-click an item / ✕ (on hover) | Remove. Like closing a tab: if it's the video this tab is showing, the tab switches to the next item (or the previous one, if it was last), or to the YouTube home page if the queue is now empty |
 | Move-to-top button (on hover) | Move to top |
 | Copy button (on hover) | Copy the video's link |
+| Home icon in the title bar | Go to the YouTube home page in this tab |
 | Undo / redo arrows in the title bar | Undo or redo queue changes (adding, removing, reordering, clearing, gathering); up to 50 steps, kept until the browser closes |
 | Opening the panel | The list centers on the video this tab is on, if it's queued, and highlights it (this follows Back/Forward and links inside YouTube) |
 | Paste a YouTube link in the search box + Enter | Add it |
@@ -53,8 +54,8 @@ after that video and after the videos already added from it (and from those, and
 on), like tab-tree extensions do, so related videos stay together. Videos added from
 anywhere else go to the end. Removing an entry hands its "children" to its own parent.
 
-**Age:** the 5 most recently added entries have a lighter background, brightest for the
-newest. Entries added more than 10 days ago look faded, and entries older than 30 days
+**Age:** the 5 most recently added entries have a red glow along their right edge,
+strongest for the newest. Entries added more than 10 days ago look faded, and entries older than 30 days
 are removed when the browser starts (except one that's playing). That removal can be
 undone like any other change.
 
