@@ -117,9 +117,15 @@ const TQOverlay = (() => {
       overflow: hidden; font-weight: 500;
     }
     .channel { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .actions { display: flex; flex-direction: column; gap: 2px; opacity: 0; }
+    .actions { display: flex; flex-direction: column; gap: 1px; opacity: 0; }
     .item:hover .actions { opacity: 1; }
-    .actions button { padding: 0 6px; line-height: 20px; }
+    .actions button {
+      width: 26px; height: 18px; padding: 0; border-radius: 4px;
+      display: grid; place-items: center;
+    }
+    .actions svg { width: 14px; height: 14px; fill: currentColor; }
+    .actions .remove:hover { color: var(--accent); border-color: var(--accent); }
+    .actions .copy.copied { color: #2e9d48; border-color: #2e9d48; }
     .empty { color: var(--muted); text-align: center; padding: 24px 12px; margin: 0; }
 
     /* Brief glow along the left edge when a video is caught: as if something
@@ -160,17 +166,22 @@ const TQOverlay = (() => {
     "height:0 !important; z-index:2147483647 !important; display:block !important;";
   const root = host.attachShadow({ mode: "closed" });
 
-  /** Monochrome push-pin icon (Material Icons "push_pin", Apache 2.0); colored via currentColor. */
-  function pinIcon() {
+  /** Monochrome icons (Material Icons, Apache 2.0), 24×24, colored via currentColor. */
+  const ICONS = {
+    pin: "M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z",
+    toTop: "M8 11h3v10h2V11h3l-4-4-4 4zM4 3v2h16V3H4z", // vertical_align_top
+    copy: "M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z",
+    check: "M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z",
+    close: "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z",
+  };
+
+  function icon(name) {
     const NS = "http://www.w3.org/2000/svg";
     const svg = document.createElementNS(NS, "svg");
     svg.setAttribute("viewBox", "0 0 24 24");
     svg.setAttribute("aria-hidden", "true");
     const path = document.createElementNS(NS, "path");
-    path.setAttribute(
-      "d",
-      "M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3z"
-    );
+    path.setAttribute("d", ICONS[name]);
     svg.append(path);
     return svg;
   }
@@ -179,7 +190,7 @@ const TQOverlay = (() => {
   const pinBtn = h(
     "button",
     { class: "pin", title: "Keep the panel open", ariaLabel: "Pin panel" },
-    pinIcon()
+    icon("pin")
   );
   // Note: the "catch middle-clicks" setting (storage key `intercept`, read by
   // content.js, default on) has no UI for now. It can be re-exposed elsewhere,
@@ -297,8 +308,9 @@ const TQOverlay = (() => {
       h(
         "div",
         { class: "actions" },
-        h("button", { class: "top", title: "Move to top" }, "⤒"),
-        h("button", { class: "remove", title: "Remove" }, "✕")
+        h("button", { class: "top", title: "Move to top", ariaLabel: "Move to top" }, icon("toTop")),
+        h("button", { class: "copy", title: "Copy video link", ariaLabel: "Copy video link" }, icon("copy")),
+        h("button", { class: "remove", title: "Remove", ariaLabel: "Remove" }, icon("close"))
       )
     );
     li.dataset.id = item.id;
@@ -318,6 +330,33 @@ const TQOverlay = (() => {
     // Reordering a filtered view would be ambiguous, so dragging is off while searching.
     listEl.replaceChildren(...visible.map((item) => itemEl(item, !filtering)));
   }
+
+  /** The video this page is showing, if it's a watch page. */
+  function pageVideoId() {
+    return TQ.parseVideo(location.href)?.videoId ?? null;
+  }
+
+  /** Scroll the list just enough that this page's video (if queued) is fully
+   *  visible. Done by hand rather than scrollIntoView(), which could also scroll
+   *  YouTube's page. */
+  function scrollToViewing() {
+    const id = pageVideoId();
+    const li = id && [...listEl.children].find((el) => el.dataset.videoId === id);
+    if (!li) return;
+    const margin = 4;
+    const top = li.offsetTop - listEl.offsetTop; // both relative to the panel
+    const bottom = top + li.offsetHeight;
+    if (top - margin < listEl.scrollTop) listEl.scrollTop = top - margin;
+    else if (bottom + margin > listEl.scrollTop + listEl.clientHeight) {
+      listEl.scrollTop = bottom + margin - listEl.clientHeight;
+    }
+  }
+
+  // YouTube navigates between videos without reloading the page; it fires this
+  // event when it's done. (If it ever stops, the list still scrolls when the panel opens.)
+  window.addEventListener("yt-navigate-finish", () => {
+    if (isOpen) scrollToViewing();
+  });
 
   browser.storage.local.get(DEFAULT_STATE).then((s) => {
     state = s;
@@ -349,6 +388,7 @@ const TQOverlay = (() => {
     clearTimeout(closeTimer);
     isOpen = true;
     panel.classList.add("open");
+    scrollToViewing();
     if (focus) searchEl.focus();
   }
 
@@ -475,12 +515,42 @@ const TQOverlay = (() => {
 
   // ---------- list items ----------
 
+  /** Remove an item. Like closing a tab: if it's the video this page is showing,
+   *  the background switches this tab to a neighbouring item (or the YouTube home
+   *  page if the queue is now empty). */
+  function removeItem(id) {
+    send("remove", { id, pageVideoId: pageVideoId() });
+  }
+
+  async function copyLink(button, videoId) {
+    const text = `https://www.youtube.com/watch?v=${videoId}`;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      // The page's clipboard access can be refused; the background script has
+      // the extension's clipboardWrite permission.
+      const ok = await send("copyText", { text }).catch(() => false);
+      if (!ok) {
+        console.error("TubeQueue: copy failed");
+        return;
+      }
+    }
+    button.classList.add("copied");
+    button.replaceChildren(icon("check"));
+    setTimeout(() => {
+      button.classList.remove("copied");
+      button.replaceChildren(icon("copy"));
+    }, 1200);
+  }
+
   listEl.addEventListener("click", (e) => {
     const li = e.target.closest(".item");
     if (!li) return;
     const id = li.dataset.id;
-    if (e.target.closest(".remove")) send("remove", { id });
-    else if (e.target.closest(".top")) send("moveToTop", { id });
+    const button = e.target.closest("button");
+    if (button?.classList.contains("remove")) removeItem(id);
+    else if (button?.classList.contains("top")) send("moveToTop", { id });
+    else if (button?.classList.contains("copy")) copyLink(button, li.dataset.videoId);
     else send("play", { id });
   });
 
@@ -492,7 +562,7 @@ const TQOverlay = (() => {
     const li = e.target.closest(".item");
     if (li && e.button === 1) {
       e.preventDefault();
-      send("remove", { id: li.dataset.id });
+      removeItem(li.dataset.id);
     }
   });
 

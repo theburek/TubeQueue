@@ -226,6 +226,26 @@ async function finishCurrentAndAdvance(fromTabId) {
   if (next) await openInPlayer(next, fromTabId);
 }
 
+/** Remove an item. Works like closing a tab: if the requesting tab is showing
+ *  that video, it moves on to the item that took its place (or the one before,
+ *  if it was last), or to the YouTube home page if the queue is now empty. */
+async function removeItem(id, tabId, pageVideoId) {
+  const { removed, neighbour } = await mutate((s) => {
+    const idx = s.queue.findIndex((i) => i.id === id);
+    if (idx === -1) return {};
+    const [removed] = s.queue.splice(idx, 1);
+    if (s.currentId === id) s.currentId = null;
+    return { removed, neighbour: s.queue[idx] ?? s.queue[idx - 1] ?? null };
+  });
+  if (!removed || tabId == null || removed.videoId !== pageVideoId) return;
+
+  if (neighbour) {
+    await play(neighbour.id, tabId);
+  } else {
+    await browser.tabs.update(tabId, { url: "https://www.youtube.com/" });
+  }
+}
+
 async function onVideoEnded(videoId, tabId) {
   const player = await getPlayerTab();
   if (!player || player.id !== tabId) return; // only the player tab auto-advances
@@ -251,11 +271,13 @@ browser.runtime.onMessage.addListener((msg, sender) => {
       return finishCurrentAndAdvance(sender.tab?.id);
     case "gather":
       return gatherTabs(sender.tab?.id);
+    case "copyText":
+      return navigator.clipboard.writeText(msg.text).then(
+        () => true,
+        (err) => (console.warn("TubeQueue: clipboard write failed", err), false)
+      );
     case "remove":
-      return mutate((s) => {
-        s.queue = s.queue.filter((i) => i.id !== msg.id);
-        if (s.currentId === msg.id) s.currentId = null;
-      });
+      return removeItem(msg.id, sender.tab?.id, msg.pageVideoId);
     case "moveToTop":
       return mutate((s) => {
         const idx = s.queue.findIndex((i) => i.id === msg.id);

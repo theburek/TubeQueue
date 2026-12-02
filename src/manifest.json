@@ -15,7 +15,7 @@
 
   "icons": { "48": "icons/icon.svg", "96": "icons/icon.svg" },
 
-  "permissions": ["storage", "menus"],
+  "permissions": ["storage", "menus", "clipboardWrite"],
   "host_permissions": ["*://*.youtube.com/*"],
 
   "background": {
