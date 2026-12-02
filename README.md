@@ -107,22 +107,29 @@ because update checks don't log in.
 
 ### Releasing a version
 
-1. Bump `version` in `src/manifest.json` (and `package.json`). AMO rejects a version
-   number it has signed before.
-2. Run:
+Commit your changes, then run one command:
 
-   ```powershell
-   npm run release
-   ```
+```powershell
+npm run release -- minor
+```
 
-   This signs the version on AMO (usually a few minutes), saves it as
-   `dist/tubequeue-<version>.xpi`, and adds it to `updates.json` with its SHA-256 hash.
-   If signing succeeded but something after it failed, rerun with
-   `npm run release -- --skip-sign` to reuse the signed file.
-3. Follow the two steps it prints:
-   - commit and push;
-   - create the GitHub release `v<version>` and attach the `.xpi` (the script prints a
-     link that opens the form pre-filled).
+The argument sets the new version: `patch`, `minor`, `major`, or an exact one like
+`0.3.0`. Leave it out to release the version already in the manifest. AMO rejects a
+version number it has signed before.
+
+The script then:
+1. updates the version in `src/manifest.json` and `package.json`;
+2. refuses to continue if anything else is uncommitted, so the build matches a commit;
+3. lints, signs on AMO (usually a few minutes) and saves `dist/tubequeue-<version>.xpi`;
+4. adds the version, download link and SHA-256 hash to `updates.json`;
+5. commits "Release <version>" and pushes;
+6. creates the GitHub release `v<version>` with the `.xpi` attached, using the
+   [GitHub CLI](https://cli.github.com/) (`gh`, logged in with `gh auth login`).
+   Without it, the script prints a link for doing this step by hand;
+7. checks that the public download link serves exactly that file.
+
+Every step is skipped if it's already done, so if something fails, fix it and rerun
+the same command (without the version argument) to finish.
 
 ### First install on a machine
 
@@ -140,4 +147,4 @@ add-on by it.
 - `npm run lint` checks the extension with Mozilla's linter (self-hosted rules)
 - `npm run build` creates an unsigned zip in `dist/`
 - `npm run sign` only signs on AMO (unlisted) and downloads the `.xpi` into `dist/`
-- `npm run release` signs and adds the version to `updates.json` (see above)
+- `npm run release -- <patch|minor|major|x.y.z>` releases a new version end to end (see above)
