@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "TubeQueue",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Collapse your YouTube tabs into a single queue. Middle-click a video to enqueue it instead of opening a tab.",
 
   "browser_specific_settings": {
