@@ -46,16 +46,21 @@ function step(msg) {
   console.log(`\n▸ ${msg}`);
 }
 
-/** Run a command; returns { status, out }. With inherit, output goes to the console. */
+/** Run a command (no shell); returns { status, out, err }. With inherit, output goes to the console. */
 function run(cmd, cmdArgs, { inherit = false } = {}) {
   const r = spawnSync(cmd, cmdArgs, {
     cwd: ROOT,
     encoding: "utf8",
     stdio: inherit ? "inherit" : "pipe",
-    shell: process.platform === "win32" && cmd === "npx", // npx is a .cmd on Windows
   });
   // trimEnd only: `git status --porcelain` lines start with a significant space.
   return { status: r.error ? -1 : r.status, out: (r.stdout || "").trimEnd(), err: (r.stderr || "").trim() };
+}
+
+/** Run the project's web-ext directly with Node (npx would need a shell on Windows). */
+const WEB_EXT = join(ROOT, "node_modules", "web-ext", "bin", "web-ext.js");
+function webExt(...a) {
+  return run(process.execPath, [WEB_EXT, ...a], { inherit: true });
 }
 
 function git(...a) {
@@ -202,9 +207,9 @@ if (existsSync(xpiPath)) {
     console.log(`  ${version} was already submitted to AMO; picking it up.`);
   } else {
     if (existingEntry) fail(`updates.json lists ${version}, but AMO has no such version.`);
-    const lint = run("npx", ["web-ext", "lint"], { inherit: true });
+    const lint = webExt("lint");
     if (lint.status !== 0) fail("Lint failed; not uploading.");
-    const r = run("npx", ["web-ext", "sign", "--approval-timeout", "0"], { inherit: true });
+    const r = webExt("sign", "--approval-timeout", "0");
     // A failure here may still have created the version (e.g. a late network error),
     // so look it up before giving up.
     if (r.status !== 0 && !(await findAmoVersion())) fail("Upload failed (see output above).");
