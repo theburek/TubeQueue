@@ -55,16 +55,16 @@ const TQOverlay = (() => {
       font-size: 11px; font-weight: 700; line-height: 1;
     }
     .count:empty { display: none; }
-    .pin {
+    /* Icon buttons on the red title bar (undo, redo, pin). */
+    .tb {
       width: 28px; height: 28px; padding: 0; border: none; border-radius: 50%;
       background: transparent; color: #fff;
       display: grid; place-items: center;
     }
-    .pin:hover { background: rgba(255, 255, 255, 0.2); }
-    .pin svg {
-      width: 18px; height: 18px; fill: currentColor;
-      transform: rotate(45deg); opacity: 0.8; transition: transform 120ms ease;
-    }
+    .tb:hover:not(:disabled) { background: rgba(255, 255, 255, 0.2); }
+    .tb:disabled { opacity: 0.4; cursor: default; }
+    .tb svg { width: 18px; height: 18px; fill: currentColor; }
+    .pin svg { transform: rotate(45deg); opacity: 0.8; transition: transform 120ms ease; }
     .pin[aria-pressed=true] { background: rgba(255, 255, 255, 0.3); }
     .pin[aria-pressed=true] svg { transform: none; opacity: 1; }
 
@@ -173,6 +173,8 @@ const TQOverlay = (() => {
     copy: "M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z",
     check: "M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z",
     close: "M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z",
+    undo: "M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z",
+    redo: "M18.4 10.6C16.55 8.99 14.15 8 11.5 8c-4.65 0-8.58 3.03-9.96 7.22L3.9 16c1.05-3.19 4.05-5.5 7.6-5.5 1.95 0 3.73.72 5.12 1.88L13 16h9V7l-3.6 3.6z",
   };
 
   function icon(name) {
@@ -187,9 +189,19 @@ const TQOverlay = (() => {
   }
 
   const countEl = h("span", { class: "count", title: "Videos in queue" });
+  const undoBtn = h(
+    "button",
+    { class: "tb", title: "Undo the last queue change", ariaLabel: "Undo", disabled: true },
+    icon("undo")
+  );
+  const redoBtn = h(
+    "button",
+    { class: "tb", title: "Redo", ariaLabel: "Redo", disabled: true },
+    icon("redo")
+  );
   const pinBtn = h(
     "button",
-    { class: "pin", title: "Keep the panel open", ariaLabel: "Pin panel" },
+    { class: "tb pin", title: "Keep the panel open", ariaLabel: "Pin panel" },
     icon("pin")
   );
   // Note: the "catch middle-clicks" setting (storage key `intercept`, read by
@@ -223,7 +235,7 @@ const TQOverlay = (() => {
   const panel = h(
     "aside",
     { class: "panel" },
-    h("div", { class: "titlebar" }, h("h1", {}, "TubeQueue", countEl), pinBtn),
+    h("div", { class: "titlebar" }, h("h1", {}, "TubeQueue", countEl), undoBtn, redoBtn, pinBtn),
     h(
       "header",
       {},
@@ -258,7 +270,13 @@ const TQOverlay = (() => {
 
   // ---------- state & rendering ----------
 
-  const DEFAULT_STATE = { queue: [], currentId: null, intercept: true, progress: {} };
+  const DEFAULT_STATE = {
+    queue: [],
+    currentId: null,
+    intercept: true,
+    progress: {},
+    history: { undo: 0, redo: 0 },
+  };
   let state = { ...DEFAULT_STATE };
   const send = (type, extra = {}) => browser.runtime.sendMessage({ type, ...extra });
 
@@ -327,8 +345,17 @@ const TQOverlay = (() => {
 
     countEl.textContent = state.queue.length || ""; // pill hides itself when empty
     emptyEl.hidden = state.queue.length > 0;
+    updateHistoryButtons();
     // Reordering a filtered view would be ambiguous, so dragging is off while searching.
     listEl.replaceChildren(...visible.map((item) => itemEl(item, !filtering)));
+  }
+
+  function updateHistoryButtons() {
+    const { undo = 0, redo = 0 } = state.history ?? {};
+    undoBtn.disabled = undo === 0;
+    redoBtn.disabled = redo === 0;
+    undoBtn.title = undo ? `Undo the last queue change (${undo} available)` : "Nothing to undo";
+    redoBtn.title = redo ? `Redo (${redo} available)` : "Nothing to redo";
   }
 
   /** The video this page is showing, if it's a watch page. */
@@ -368,6 +395,7 @@ const TQOverlay = (() => {
     for (const [k, { newValue }] of Object.entries(changes)) state[k] = newValue ?? DEFAULT_STATE[k];
     const keys = Object.keys(changes);
     if (keys.length === 1 && keys[0] === "progress") updateBars();
+    else if (keys.length === 1 && keys[0] === "history") updateHistoryButtons();
     else if (!dragId) render(); // don't yank the list out from under an active drag
   });
 
@@ -448,6 +476,8 @@ const TQOverlay = (() => {
   });
 
   pinBtn.addEventListener("click", () => setPinned(!pinned));
+  undoBtn.addEventListener("click", () => send("undo"));
+  redoBtn.addEventListener("click", () => send("redo"));
 
   // ---------- keyboard ----------
   // Key events from inside the shadow root look (to the page) like they came from

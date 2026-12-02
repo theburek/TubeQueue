@@ -4,27 +4,35 @@
 // requests (e.g. rapid middle-clicks) can't overwrite each other.
 //
 // storage.local:   { queue: Item[], currentId: string|null, intercept: boolean,
-//                    progress: { [videoId]: { time, duration } } }
-// storage.session: { playerTabId: number }  (forgotten on browser restart)
+//                    progress: { [videoId]: { time, duration, at } },
+//                    history: { undo: number, redo: number } }
+// storage.session: { playerTabId: number, undoStack: Item[][], redoStack: Item[][] }
+//                  (forgotten on browser restart)
 //
 // Item = { id, videoId, url, title, channel, addedAt }
 // `progress` is kept in its own key (not on items) because it is written every
 // few seconds while watching; the panel can then update just the bars instead
-// of re-rendering the whole list. It only holds entries for queued videos.
+// of re-rendering the whole list. Positions are only recorded for queued videos,
+// but kept for a while after removal, so undoing a removal (or re-adding a
+// video) doesn't lose the position.
+// `history` only holds the undo/redo stack sizes, for the panel's buttons
+// (content scripts can't read storage.session).
 
 const DEFAULTS = { queue: [], currentId: null, intercept: true, progress: {} };
+const PROGRESS_LIMIT = 500; // positions kept, counting removed videos
+const HISTORY_LIMIT = 50; // undo steps
 
-/** Drop progress entries for videos no longer in the queue. Returns true if any were dropped. */
+/** Keep at most PROGRESS_LIMIT positions, dropping those of no-longer-queued
+ *  videos, least recently watched first. Returns true if any were dropped. */
 function pruneProgress(state) {
+  const ids = Object.keys(state.progress);
+  if (ids.length <= PROGRESS_LIMIT) return false;
   const queued = new Set(state.queue.map((i) => i.videoId));
-  let pruned = false;
-  for (const id of Object.keys(state.progress)) {
-    if (!queued.has(id)) {
-      delete state.progress[id];
-      pruned = true;
-    }
-  }
-  return pruned;
+  const stale = ids
+    .filter((id) => !queued.has(id))
+    .sort((a, b) => (state.progress[a].at ?? 0) - (state.progress[b].at ?? 0));
+  for (const id of stale.slice(0, ids.length - PROGRESS_LIMIT)) delete state.progress[id];
+  return true;
 }
 
 // ---------- serialized state mutation ----------
@@ -36,18 +44,75 @@ function withLock(fn) {
   return run;
 }
 
-/** Run fn(state) under the lock, then persist queue/currentId (and progress,
- *  if removed items left stale entries behind). */
+/** Identity of the queue's contents and order (ignores titles etc.). */
+const shape = (queue) => queue.map((i) => i.id).join(",");
+
+/** Run fn(state) under the lock, then persist queue/currentId. If the queue
+ *  gained, lost or reordered items, the previous queue becomes an undo step.
+ *  (Title lookups and playing don't change the shape, so they don't.) */
 function mutate(fn) {
   return withLock(async () => {
     const state = await browser.storage.local.get(DEFAULTS);
+    const before = structuredClone(state.queue);
     const result = (await fn(state)) || {};
-    const write = { queue: state.queue, currentId: state.currentId };
-    if (pruneProgress(state)) write.progress = state.progress;
-    await browser.storage.local.set(write);
+    await browser.storage.local.set({ queue: state.queue, currentId: state.currentId });
+    if (shape(before) !== shape(state.queue)) await pushHistory(before);
     return result;
   });
 }
+
+// ---------- undo / redo ----------
+
+async function getStacks() {
+  return browser.storage.session.get({ undoStack: [], redoStack: [] });
+}
+
+async function saveStacks({ undoStack, redoStack }) {
+  await browser.storage.session.set({ undoStack, redoStack });
+  await browser.storage.local.set({ history: { undo: undoStack.length, redo: redoStack.length } });
+}
+
+/** Record `previous` as an undo step; a new change clears the redo stack. Call under the lock. */
+async function pushHistory(previous) {
+  const stacks = await getStacks();
+  stacks.undoStack.push(previous);
+  if (stacks.undoStack.length > HISTORY_LIMIT) stacks.undoStack.shift();
+  stacks.redoStack = [];
+  await saveStacks(stacks);
+}
+
+/** Undo (from = "undoStack") or redo (from = "redoStack") one queue change. */
+function stepHistory(from) {
+  const to = from === "undoStack" ? "redoStack" : "undoStack";
+  return withLock(async () => {
+    const stacks = await getStacks();
+    const target = stacks[from].pop();
+    if (!target) return;
+    const state = await browser.storage.local.get(DEFAULTS);
+    stacks[to].push(state.queue);
+
+    // Snapshots may predate a title lookup: keep the newest known title/channel.
+    const known = new Map(state.queue.map((i) => [i.videoId, i]));
+    for (const item of target) {
+      const k = known.get(item.videoId);
+      if (k) {
+        item.title ??= k.title;
+        item.channel ??= k.channel;
+      }
+    }
+    const currentId = target.some((i) => i.id === state.currentId) ? state.currentId : null;
+
+    await browser.storage.local.set({ queue: target, currentId });
+    await saveStacks(stacks);
+    for (const item of target) if (!item.title) fetchMeta(item.videoId);
+  });
+}
+
+// Undo history lives in storage.session, which a browser restart or an
+// extension update clears; reset the panel's button state to match.
+browser.runtime.onStartup.addListener(() =>
+  browser.storage.local.set({ history: { undo: 0, redo: 0 } })
+);
 
 /** Save playback positions ({ videoId, time, duration }[]) for queued videos. */
 function recordProgress(entries) {
@@ -61,10 +126,13 @@ function recordProgress(entries) {
       const duration = Math.floor(e.duration);
       const old = state.progress[e.videoId];
       if (old && old.time === time && old.duration === duration) continue;
-      state.progress[e.videoId] = { time, duration };
+      state.progress[e.videoId] = { time, duration, at: Date.now() };
       changed = true;
     }
-    if (changed) await browser.storage.local.set({ progress: state.progress });
+    if (changed) {
+      pruneProgress(state);
+      await browser.storage.local.set({ progress: state.progress });
+    }
   });
 }
 
@@ -290,6 +358,10 @@ browser.runtime.onMessage.addListener((msg, sender) => {
         const rest = s.queue.filter((i) => !msg.ids.includes(i.id)); // added meanwhile
         s.queue = [...ordered, ...rest];
       });
+    case "undo":
+      return stepHistory("undoStack");
+    case "redo":
+      return stepHistory("redoStack");
     case "clear":
       return mutate((s) => {
         s.queue = [];
@@ -326,6 +398,7 @@ browser.commands.onCommand.addListener((cmd) => {
 });
 
 browser.runtime.onInstalled.addListener(() => {
+  browser.storage.local.set({ history: { undo: 0, redo: 0 } }); // session (and its history) was cleared
   browser.menus.create({
     id: "tq-add-link",
     title: "Add to TubeQueue",

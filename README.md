@@ -36,8 +36,11 @@ profile instead:
 | Toolbar button or **Alt+Shift+Q** | Toggle the panel (opens pinned, search focused). On a non-YouTube tab: jump to the player tab |
 | Click an item in the panel | Play it in this tab |
 | Drag items | Reorder |
-| Middle-click an item / ✕ | Remove |
-| ⤒ | Move to top |
+| Middle-click an item / ✕ (on hover) | Remove. Like closing a tab: if it's the video this tab is showing, the tab switches to the next item (or the previous one, if it was last), or to the YouTube home page if the queue is now empty |
+| Move-to-top button (on hover) | Move to top |
+| Copy button (on hover) | Copy the video's link |
+| Undo / redo arrows in the title bar | Undo or redo queue changes (adding, removing, reordering, clearing, gathering); up to 50 steps, kept until the browser closes |
+| Opening the panel | The list scrolls to show the video this tab is on, if it's queued |
 | Paste a YouTube link in the search box + Enter | Add it |
 | **Done & next** | Remove the current video and play the next one |
 | **Gather tabs** | Queue the videos from all other YouTube tabs (all windows, in tab order, resuming where each was) and close them. Non-video YouTube tabs are just closed. The current tab stays; pinned tabs are left alone |
