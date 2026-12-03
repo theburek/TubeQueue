@@ -20,7 +20,7 @@ const TQOverlay = (() => {
     :host { all: initial; }
     .panel {
       --bg: #ffffff; --fg: #0f0f0f; --muted: #606060; --line: #e5e5e5;
-      --hover: #f2f2f2; --accent: #e62117; --current: #fdecea;
+      --hover: #f2f2f2; --accent: #e62117; --current: #fdecea; --raised: #f4f4f4;
       position: fixed; top: 0; left: 0; bottom: 0;
       width: 380px; max-width: 90vw;
       display: flex; flex-direction: column;
@@ -30,19 +30,40 @@ const TQOverlay = (() => {
       transform: translateX(-100%); visibility: hidden;
       transition: transform 160ms ease, visibility 0s linear 160ms;
     }
+    /* Right-side layout: mirror position, slide direction and shadow. */
+    .panel.right {
+      left: auto; right: 0; transform: translateX(100%);
+      box-shadow: -6px 0 32px rgba(0,0,0,0.6), -1px 0 4px rgba(0,0,0,0.4);
+    }
     .panel.open { transform: none; visibility: visible; transition: transform 160ms ease; }
     @media (prefers-color-scheme: dark) {
       .panel {
         --bg: #212121; --fg: #f1f1f1; --muted: #aaaaaa; --line: #3a3a3a;
-        --hover: #2f2f2f; --accent: #ff4e45; --current: #3a2626;      }
+        --hover: #2f2f2f; --accent: #ff4e45; --current: #3a2626; --raised: #303030;
+      }
     }
     * { box-sizing: border-box; }
 
+    /* Red title bar, shaded darker toward the bottom, casting a small shadow
+       on what's below. Stacked above the settings sheet, which slides out
+       from underneath it. */
     .titlebar {
+      position: relative; z-index: 3;
       display: flex; align-items: center; gap: 8px;
       padding: 8px 8px 8px 6px;
-      background: #e62117; color: #fff;
+      background: linear-gradient(to bottom, #e62117, #b0170f);
+      color: #fff;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4);
     }
+    /* Right side: pin, settings, undo, redo, then the title pushed to the
+       right edge with its count pill before it, then home. */
+    .right .titlebar { padding: 8px 6px 8px 8px; }
+    .right .pin { order: 1; }
+    .right .cog { order: 2; }
+    .right .undo { order: 3; }
+    .right .redo { order: 4; }
+    .right h1 { order: 5; flex-direction: row-reverse; justify-content: flex-start; }
+    .right .home { order: 6; }
     h1 {
       flex: 1; margin: 0; font-size: 16px; font-weight: 600;
       display: flex; align-items: center; gap: 8px;
@@ -66,6 +87,35 @@ const TQOverlay = (() => {
     .pin svg { transform: rotate(45deg); opacity: 0.8; transition: transform 120ms ease; }
     .pin[aria-pressed=true] { background: rgba(255, 255, 255, 0.3); }
     .pin[aria-pressed=true] svg { transform: none; opacity: 1; }
+    .cog[aria-pressed=true] { background: rgba(255, 255, 255, 0.3); }
+    .cog svg { transition: transform 200ms ease; }
+    .cog[aria-pressed=true] svg { transform: rotate(60deg); }
+
+    /* Everything under the title bar. Clips the settings sheet while it's
+       tucked away above. */
+    .body {
+      position: relative; flex: 1; min-height: 0;
+      display: flex; flex-direction: column; overflow: hidden;
+    }
+    .settings {
+      position: absolute; top: 0; left: 0; right: 0; z-index: 2;
+      padding: 12px 14px 14px;
+      background: var(--raised);
+      box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.3);
+      display: grid; grid-template-columns: auto 1fr auto; align-items: center;
+      gap: 10px;
+      transform: translateY(calc(-100% - 24px)); visibility: hidden;
+      transition: transform 180ms ease, visibility 0s linear 180ms;
+    }
+    .settings.open { transform: none; visibility: visible; transition: transform 180ms ease; }
+    .settings label { white-space: nowrap; }
+    .settings input[type=range] { width: 100%; margin: 0; accent-color: var(--accent); }
+    .settings output { min-width: 54px; text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+    .settings .seg { grid-column: 2 / 4; display: flex; }
+    .seg button { flex: 1; border-radius: 0; }
+    .seg button:first-child { border-radius: 6px 0 0 6px; }
+    .seg button:last-child { border-radius: 0 6px 6px 0; border-left: none; }
+    .seg button[aria-pressed=true] { background: var(--accent); border-color: var(--accent); color: #fff; }
 
     header {
       padding: 10px; border-bottom: 1px solid var(--line);
@@ -97,24 +147,31 @@ const TQOverlay = (() => {
       display: flex; align-items: center; gap: 8px; padding: 6px 10px; cursor: pointer;
       border-top: 2px solid transparent; border-bottom: 2px solid transparent;
     }
-    /* The five most recently added entries: a red glow along the right edge,
-       twice as wide as the edge glow shown when adding, fading from the newest. */
+    /* The most recently added entries (5 by default): a red glow along the
+       outer edge, fading from the newest. The falloff is roughly exponential:
+       bright and tight at the edge, then a long faint tail. --fresh (set per
+       item) scales it down for older entries. */
     .item { position: relative; }
     .item.fresh::after {
-      content: ""; position: absolute; top: 0; right: 0; bottom: 0; width: 56px;
-      background: linear-gradient(to left, rgba(230, 33, 23, 0.75), rgba(230, 33, 23, 0));
+      content: ""; position: absolute; top: 0; right: 0; bottom: 0; width: 72px;
+      background: linear-gradient(to left,
+        rgba(230, 33, 23, 0.85) 0px,
+        rgba(230, 33, 23, 0.55) 3px,
+        rgba(230, 33, 23, 0.32) 9px,
+        rgba(230, 33, 23, 0.17) 20px,
+        rgba(230, 33, 23, 0.08) 36px,
+        rgba(230, 33, 23, 0.03) 54px,
+        rgba(230, 33, 23, 0) 72px);
+      opacity: var(--fresh, 1);
       pointer-events: none;
     }
-    .item.recent-1::after { opacity: 1; }
-    .item.recent-2::after { opacity: 0.8; }
-    .item.recent-3::after { opacity: 0.6; }
-    .item.recent-4::after { opacity: 0.4; }
-    .item.recent-5::after { opacity: 0.2; }
+    .right .item.fresh::after { right: auto; left: 0; transform: scaleX(-1); }
     .actions { position: relative; z-index: 1; } /* buttons stay above the glow */
-    /* Entries added more than 10 days ago look faded. */
+    /* Entries older than the "fade after" setting. */
     .item.old .thumb, .item.old .meta { opacity: 0.8; }
     .item:hover { background: var(--hover); }
     .item.current { background: var(--current); box-shadow: inset 3px 0 0 var(--accent); }
+    .right .item.current { box-shadow: inset -3px 0 0 var(--accent); }
     .item.dragging { opacity: 0.4; }
     .item.drop-before { border-top-color: var(--accent); }
     .item.drop-after { border-bottom-color: var(--accent); }
@@ -155,6 +212,7 @@ const TQOverlay = (() => {
       background: linear-gradient(to right, rgba(230, 33, 23, 0.75), rgba(230, 33, 23, 0));
       opacity: 0; pointer-events: none;
     }
+    .glow.right { left: auto; right: 0; transform: scaleX(-1); }
     .glow.flash { animation: tq-glow 500ms ease-out; }
     @keyframes tq-glow {
       0%   { opacity: 0; }
@@ -198,6 +256,7 @@ const TQOverlay = (() => {
     merge: "M17 20.41L18.41 19 15 15.59 13.59 17 17 20.41zM7.5 8H11v5.59L5.59 19 7 20.41l6-6V8h3.5L12 3.5 7.5 8z", // merge_type
     trash: "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z",
     undo: "M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z",
+    settings: "M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z",
     redo: "M18.4 10.6C16.55 8.99 14.15 8 11.5 8c-4.65 0-8.58 3.03-9.96 7.22L3.9 16c1.05-3.19 4.05-5.5 7.6-5.5 1.95 0 3.73.72 5.12 1.88L13 16h9V7l-3.6 3.6z",
   };
 
@@ -215,14 +274,20 @@ const TQOverlay = (() => {
   const countEl = h("span", { class: "count", title: "Videos in queue" });
   const undoBtn = h(
     "button",
-    { class: "tb", title: "Undo the last queue change", ariaLabel: "Undo", disabled: true },
+    { class: "tb undo", title: "Undo the last queue change", ariaLabel: "Undo", disabled: true },
     icon("undo")
   );
   const redoBtn = h(
     "button",
-    { class: "tb", title: "Redo", ariaLabel: "Redo", disabled: true },
+    { class: "tb redo", title: "Redo", ariaLabel: "Redo", disabled: true },
     icon("redo")
   );
+  const cogBtn = h(
+    "button",
+    { class: "tb cog", title: "Settings", ariaLabel: "Settings" },
+    icon("settings")
+  );
+  cogBtn.setAttribute("aria-pressed", "false");
   const pinBtn = h(
     "button",
     { class: "tb pin", title: "Keep the panel open", ariaLabel: "Pin panel" },
@@ -238,7 +303,7 @@ const TQOverlay = (() => {
   });
   const homeBtn = h(
     "button",
-    { class: "tb", title: "YouTube home page", ariaLabel: "YouTube home page" },
+    { class: "tb home", title: "YouTube home page", ariaLabel: "YouTube home page" },
     icon("home")
   );
   const nextBtn = h(
@@ -267,6 +332,38 @@ const TQOverlay = (() => {
     "Middle-click a video to add it."
   );
 
+  // ----- settings sheet (slides out from under the title bar) -----
+
+  /** A labelled slider with its value shown on the right. */
+  function slider(label, max, format) {
+    const input = h("input", { type: "range", min: 0, max, step: 1 });
+    const out = h("output");
+    input.id = `tq-${label.replace(/\W+/g, "-").toLowerCase()}`;
+    const lab = h("label", {}, label);
+    lab.htmlFor = input.id;
+    const show = () => (out.textContent = format(Number(input.value)));
+    input.addEventListener("input", show);
+    return { input, show, els: [lab, input, out] };
+  }
+  const days = (n) => (n ? `${n} day${n === 1 ? "" : "s"}` : "Off");
+  const freshSlider = slider("Highlight newest", 20, (n) => (n ? `${n}` : "Off"));
+  const staleSlider = slider("Fade after", 60, days);
+  const cleanupSlider = slider("Remove after", 60, days);
+  freshSlider.input.title = "How many of the most recently added videos get the red glow";
+  staleSlider.input.title = "Videos in the queue longer than this look faded";
+  cleanupSlider.input.title = "Videos in the queue longer than this are removed when the browser starts";
+  const leftBtn = h("button", { title: "Panel opens from the left edge" }, "Left");
+  const rightBtn = h("button", { title: "Panel opens from the right edge" }, "Right");
+  const settingsEl = h(
+    "div",
+    { class: "settings" },
+    ...freshSlider.els,
+    ...staleSlider.els,
+    ...cleanupSlider.els,
+    h("label", {}, "Panel side"),
+    h("div", { class: "seg" }, leftBtn, rightBtn)
+  );
+
   const panel = h(
     "aside",
     { class: "panel" },
@@ -277,16 +374,22 @@ const TQOverlay = (() => {
       h("h1", {}, "TubeQueue", countEl),
       undoBtn,
       redoBtn,
+      cogBtn,
       pinBtn
     ),
     h(
-      "header",
-      {},
-      searchEl,
-      h("div", { class: "row" }, nextBtn, h("div", { class: "row" }, gatherBtn, clearBtn))
-    ),
-    listEl,
-    emptyEl
+      "div",
+      { class: "body" },
+      settingsEl,
+      h(
+        "header",
+        {},
+        searchEl,
+        h("div", { class: "row" }, nextBtn, h("div", { class: "row" }, gatherBtn, clearBtn))
+      ),
+      listEl,
+      emptyEl
+    )
   );
 
   const glow = h("div", { class: "glow" });
@@ -295,7 +398,7 @@ const TQOverlay = (() => {
   style.textContent = CSS;
   root.append(style, glow, panel);
 
-  /** Flash the left-edge glow. Skipped while the panel is open, since the new
+  /** Flash the edge glow (on the panel's side). Skipped while the panel is open, since the new
    *  item showing up in the list is feedback enough. */
   function flash() {
     if (isOpen) return;
@@ -319,6 +422,7 @@ const TQOverlay = (() => {
     intercept: true,
     progress: {},
     history: { undo: 0, redo: 0 },
+    settings: {},
   };
   let state = { ...DEFAULT_STATE };
   const send = (type, extra = {}) => browser.runtime.sendMessage({ type, ...extra });
@@ -348,15 +452,16 @@ const TQOverlay = (() => {
     for (const li of listEl.children) setBar(li.querySelector(".progress"), li.dataset.videoId);
   }
 
-  const RECENT_COUNT = 5;
-  const FADE_AFTER_MS = 10 * 24 * 60 * 60 * 1000; // entries older than 10 days look faded
+  const DAY_MS = 24 * 60 * 60 * 1000;
+  let settings = TQ.settings();
 
-  /** Map of item id → 1..5 for the most recently added entries (1 = newest). */
+  /** Map of item id → 1..freshCount for the most recently added entries (1 = newest). */
   function recentRanks(queue) {
+    if (!settings.freshCount) return new Map();
     const newest = queue
       .map((item, index) => ({ item, index }))
       .sort((a, b) => (b.item.addedAt ?? 0) - (a.item.addedAt ?? 0) || b.index - a.index)
-      .slice(0, RECENT_COUNT);
+      .slice(0, settings.freshCount);
     return new Map(newest.map(({ item }, n) => [item.id, n + 1]));
   }
 
@@ -394,8 +499,14 @@ const TQOverlay = (() => {
     li.dataset.id = item.id;
     li.dataset.videoId = item.videoId;
     if (item.id === highlightId) li.classList.add("current");
-    if (recentRank) li.classList.add("fresh", `recent-${recentRank}`);
-    if (item.addedAt && now - item.addedAt > FADE_AFTER_MS) li.classList.add("old");
+    if (recentRank) {
+      // Newest at full strength, then evenly weaker: with 5, that's 1, 0.8 … 0.2.
+      li.classList.add("fresh");
+      li.style.setProperty("--fresh", String((settings.freshCount - recentRank + 1) / settings.freshCount));
+    }
+    if (settings.staleDays && item.addedAt && now - item.addedAt > settings.staleDays * DAY_MS) {
+      li.classList.add("old");
+    }
     return li;
   }
 
@@ -456,8 +567,28 @@ const TQOverlay = (() => {
   window.addEventListener("yt-navigate-finish", onPageNavigated);
   window.addEventListener("popstate", onPageNavigated);
 
+  /** Apply stored settings: panel side and the settings sheet's controls. */
+  function applySettings() {
+    settings = TQ.settings(state.settings);
+    const right = settings.side === "right";
+    panel.classList.toggle("right", right);
+    glow.classList.toggle("right", right);
+    leftBtn.setAttribute("aria-pressed", String(!right));
+    rightBtn.setAttribute("aria-pressed", String(right));
+    if (root.activeElement?.type !== "range") syncSliders();
+  }
+
+  function syncSliders() {
+    freshSlider.input.value = settings.freshCount;
+    cleanupSlider.input.value = settings.cleanupDays;
+    staleSlider.input.max = TQ.maxStaleDays(settings.cleanupDays);
+    staleSlider.input.value = settings.staleDays;
+    for (const s of [freshSlider, staleSlider, cleanupSlider]) s.show();
+  }
+
   browser.storage.local.get(DEFAULT_STATE).then((s) => {
     state = s;
+    applySettings();
     render();
   });
 
@@ -465,6 +596,7 @@ const TQOverlay = (() => {
     if (area !== "local") return;
     for (const [k, { newValue }] of Object.entries(changes)) state[k] = newValue ?? DEFAULT_STATE[k];
     const keys = Object.keys(changes);
+    if (keys.includes("settings")) applySettings();
     if (keys.length === 1 && keys[0] === "progress") updateBars();
     else if (keys.length === 1 && keys[0] === "history") updateHistoryButtons();
     else if (!dragId) render(); // don't yank the list out from under an active drag
@@ -496,6 +628,7 @@ const TQOverlay = (() => {
     clearTimeout(closeTimer);
     isOpen = false;
     setPinned(false);
+    setSettingsOpen(false);
     panel.classList.remove("open");
     root.activeElement?.blur();
   }
@@ -518,7 +651,13 @@ const TQOverlay = (() => {
     "mousemove",
     (e) => {
       if (isOpen) return;
-      if (e.clientX <= EDGE_PX) {
+      // On the right, the page's scrollbar may sit at the very edge; count the
+      // strip just inside it too (clientWidth excludes the scrollbar).
+      const atEdge =
+        settings.side === "right"
+          ? e.clientX >= document.documentElement.clientWidth - EDGE_PX - 1
+          : e.clientX <= EDGE_PX;
+      if (atEdge) {
         if (!dwellTimer) {
           dwellTimer = setTimeout(() => {
             dwellTimer = 0;
@@ -548,6 +687,43 @@ const TQOverlay = (() => {
   });
 
   pinBtn.addEventListener("click", () => setPinned(!pinned));
+
+  // ---------- settings ----------
+
+  function setSettingsOpen(v) {
+    settingsEl.classList.toggle("open", v);
+    cogBtn.setAttribute("aria-pressed", String(v));
+  }
+  cogBtn.addEventListener("click", () => setSettingsOpen(!settingsEl.classList.contains("open")));
+
+  let saveTimer = 0;
+  /** Change settings: applied right away in this tab, saved shortly after
+   *  (sliders fire continuously while dragged). Other tabs follow via storage. */
+  function updateSettings(patch) {
+    state.settings = { ...settings, ...patch };
+    applySettings();
+    render();
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => browser.storage.local.set({ settings }), 300);
+  }
+  freshSlider.input.addEventListener("input", () =>
+    updateSettings({ freshCount: Number(freshSlider.input.value) })
+  );
+  staleSlider.input.addEventListener("input", () =>
+    updateSettings({ staleDays: Number(staleSlider.input.value) })
+  );
+  cleanupSlider.input.addEventListener("input", () => {
+    const cleanupDays = Number(cleanupSlider.input.value);
+    // Fading has to start before removal; pull it back (and its slider's range) if needed.
+    const max = TQ.maxStaleDays(cleanupDays);
+    staleSlider.input.max = max;
+    const staleDays = Math.min(settings.staleDays, max);
+    staleSlider.input.value = staleDays;
+    staleSlider.show();
+    updateSettings({ cleanupDays, staleDays });
+  });
+  leftBtn.addEventListener("click", () => updateSettings({ side: "left" }));
+  rightBtn.addEventListener("click", () => updateSettings({ side: "right" }));
   undoBtn.addEventListener("click", () => send("undo"));
   redoBtn.addEventListener("click", () => send("redo"));
 

@@ -131,16 +131,18 @@ function stepHistory(from) {
 // ---------- queue maintenance ----------
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const MAX_AGE_DAYS = 30; // entries added longer ago are removed at browser startup
 
 /** Give entries without an `addedAt` the current time, and (at startup) remove
- *  entries older than MAX_AGE_DAYS. The removal is a normal, undoable change. */
-function maintainQueue({ removeOld }) {
+ *  entries older than the "remove after" setting (off when 0). The removal is a
+ *  normal, undoable change. */
+async function maintainQueue({ removeOld }) {
   const now = Date.now();
+  const { settings } = await browser.storage.local.get("settings");
+  const { cleanupDays } = TQ.settings(settings);
   return mutate((s) => {
     for (const item of s.queue) item.addedAt ??= now;
-    if (removeOld) {
-      const cutoff = now - MAX_AGE_DAYS * DAY_MS;
+    if (removeOld && cleanupDays > 0) {
+      const cutoff = now - cleanupDays * DAY_MS;
       s.queue = s.queue.filter((i) => i.addedAt >= cutoff || i.id === s.currentId);
     }
   });

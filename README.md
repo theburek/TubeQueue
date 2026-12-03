@@ -31,7 +31,7 @@ profile instead:
 | Middle-click / Ctrl+click a video link on YouTube | Added to the queue (a red glow flashes on the left edge; a message appears only if it was already queued) |
 | Shift + middle-click | Opens a tab as usual (bypass) |
 | Right-click a YouTube link anywhere → **Add to TubeQueue** | Added to the queue |
-| Push the mouse against the **left edge** of a YouTube page | Queue panel slides in over the page; it closes when the mouse leaves it |
+| Push the mouse against the **left edge** (or the right one, see Settings) of a YouTube page | Queue panel slides in over the page; it closes when the mouse leaves it |
 | **Pin** button in the panel | Keep it open until unpinned or Esc |
 | Toolbar button or **Alt+Shift+Q** | Toggle the panel (opens pinned, search focused). On a non-YouTube tab: jump to the player tab |
 | Click an item in the panel | Play it in this tab |
@@ -40,6 +40,7 @@ profile instead:
 | Move-to-top button (on hover) | Move to top |
 | Copy button (on hover) | Copy the video's link |
 | Home icon in the title bar | Go to the YouTube home page in this tab |
+| Cog in the title bar | Open the settings (see below) |
 | Undo / redo arrows in the title bar | Undo or redo queue changes (adding, removing, reordering, clearing, gathering); up to 50 steps, kept until the browser closes |
 | Opening the panel | The list centers on the video this tab is on, if it's queued, and highlights it (this follows Back/Forward and links inside YouTube) |
 | Paste a YouTube link in the search box + Enter | Add it |
@@ -54,10 +55,24 @@ after that video and after the videos already added from it (and from those, and
 on), like tab-tree extensions do, so related videos stay together. Videos added from
 anywhere else go to the end. Removing an entry hands its "children" to its own parent.
 
-**Age:** the 5 most recently added entries have a red glow along their right edge,
+**Age:** the 5 most recently added entries have a red glow along their outer edge,
 strongest for the newest. Entries added more than 10 days ago look faded, and entries older than 30 days
 are removed when the browser starts (except one that's playing). That removal can be
-undone like any other change.
+undone like any other change. All three numbers can be changed in Settings.
+
+**Settings** (cog in the title bar; they slide out under it and are saved right away):
+
+| Setting | Range | Default |
+| --- | --- | --- |
+| Highlight newest | 0 (off) to 20 entries | 5 |
+| Fade after | 0 (off) to 60 days, and below "Remove after" | 10 days |
+| Remove after | 0 (off) to 60 days, checked at browser startup | 30 days |
+| Panel side | Left or right | Left |
+
+On the right side, the panel opens from the right window edge (or just inside the
+page's scrollbar), its title bar is mirrored, the freshness glow moves to the entries'
+left edge and the current-video bar to their right edge, and the "caught" glow flashes
+on the right.
 
 **Resume:** while you watch a queued video (in any YouTube tab), its position is saved
 every few seconds and on pause, seek or leaving the page. Playing it from the queue
