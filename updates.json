@@ -26,6 +26,11 @@
           "version": "0.5.0",
           "update_link": "https://github.com/theburek/TubeQueue/releases/download/v0.5.0/tubequeue-0.5.0.xpi",
           "update_hash": "sha256:e262767e4a5550d4f09caba9c727594dc7b419a9199aceaf9fe3d0c36c941f7a"
+        },
+        {
+          "version": "0.6.0",
+          "update_link": "https://github.com/theburek/TubeQueue/releases/download/v0.6.0/tubequeue-0.6.0.xpi",
+          "update_hash": "sha256:50c7c4c6892342543cb9fca819d3470e3f396969a8ecbd9fbd374faa693f79f1"
         }
       ]
     }
