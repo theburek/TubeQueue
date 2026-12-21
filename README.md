@@ -39,6 +39,7 @@ profile instead:
 | Middle-click an item / ✕ (on hover) | Remove. Like closing a tab: if it's the video this tab is showing, the tab switches to the next item (or the previous one, if it was last), or to the YouTube home page if the queue is now empty |
 | Move-to-top button (on hover) | Move to top |
 | Copy button (on hover) | Copy the video's link |
+| Clock button (on hover, faded entries only) | **Keep**: the video's age counts from now, so it stops looking faded and isn't auto-removed. It doesn't get the "new" glow |
 | Home icon in the title bar | Go to the YouTube home page in this tab |
 | Cog in the title bar | Open the settings (see below) |
 | Undo / redo arrows in the title bar | Undo or redo queue changes (adding, removing, reordering, clearing, gathering); up to 50 steps, kept until the browser closes |
@@ -58,7 +59,9 @@ anywhere else go to the end. Removing an entry hands its "children" to its own p
 **Age:** the 5 most recently added entries have a red glow along their outer edge,
 strongest for the newest. Entries added more than 10 days ago look faded, and entries older than 30 days
 are removed when the browser starts (except one that's playing). That removal can be
-undone like any other change. All three numbers can be changed in Settings.
+undone like any other change. Fading and removal count from when an entry was added
+or last kept (clock button), whichever is later; the glow only marks newly added
+entries. All three numbers can be changed in Settings.
 
 **Settings** (cog in the title bar; they slide out under it and are saved right away):
 

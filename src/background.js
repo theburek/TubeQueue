@@ -9,7 +9,9 @@
 // storage.session: { playerTabId: number, undoStack: Item[][], redoStack: Item[][] }
 //                  (forgotten on browser restart)
 //
-// Item = { id, videoId, url, title, channel, addedAt, parentId }
+// Item = { id, videoId, url, title, channel, addedAt, keptAt?, parentId }
+// keptAt: last time "Keep" was clicked; fading and auto-removal count from the
+// later of addedAt and keptAt (TQ.ageStart).
 // `parentId` links an item to the queued video whose page it was opened from,
 // forming a tree like tab-tree extensions do; new children go after their
 // parent's existing descendants, so related videos cluster together.
@@ -143,7 +145,7 @@ async function maintainQueue({ removeOld }) {
     for (const item of s.queue) item.addedAt ??= now;
     if (removeOld && cleanupDays > 0) {
       const cutoff = now - cleanupDays * DAY_MS;
-      s.queue = s.queue.filter((i) => i.addedAt >= cutoff || i.id === s.currentId);
+      s.queue = s.queue.filter((i) => TQ.ageStart(i) >= cutoff || i.id === s.currentId);
     }
   });
 }
@@ -436,6 +438,11 @@ browser.runtime.onMessage.addListener((msg, sender) => {
         const ordered = msg.ids.map((id) => byId.get(id)).filter(Boolean);
         const rest = s.queue.filter((i) => !msg.ids.includes(i.id)); // added meanwhile
         s.queue = [...ordered, ...rest];
+      });
+    case "keep": // restart the entry's age, so it stops looking old and isn't auto-removed
+      return mutate((s) => {
+        const item = s.queue.find((i) => i.id === msg.id);
+        if (item) item.keptAt = Date.now();
       });
     case "undo":
       return stepHistory("undoStack");

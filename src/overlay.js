@@ -168,7 +168,8 @@ const TQOverlay = (() => {
     .right .item.fresh::after { right: auto; left: 0; transform: scaleX(-1); }
     .actions { position: relative; z-index: 1; } /* buttons stay above the glow */
     /* Entries older than the "fade after" setting. */
-    .item.old .thumb, .item.old .meta { opacity: 0.8; }
+    .item.old .thumb, .item.old .meta { opacity: 0.5; }
+    .item.old .thumb { filter: grayscale(0.7); }
     .item:hover { background: var(--hover); }
     .item.current { background: var(--current); box-shadow: inset 3px 0 0 var(--accent); }
     .right .item.current { box-shadow: inset -3px 0 0 var(--accent); }
@@ -194,7 +195,10 @@ const TQOverlay = (() => {
       overflow: hidden; font-weight: 500;
     }
     .channel { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .actions { display: flex; flex-direction: column; gap: 1px; opacity: 0; }
+    /* Hover buttons: a column of move to top, copy, remove. Faded entries also
+       get Keep, to the side of that column. */
+    .actions { display: flex; align-items: center; gap: 3px; opacity: 0; }
+    .actions .col { display: flex; flex-direction: column; gap: 1px; }
     .item:hover .actions { opacity: 1; }
     .actions button {
       width: 26px; height: 18px; padding: 0; border-radius: 4px;
@@ -254,6 +258,7 @@ const TQOverlay = (() => {
     home: "M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z",
     next: "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z", // skip_next: play with a bar at the tip
     merge: "M17 20.41L18.41 19 15 15.59 13.59 17 17 20.41zM7.5 8H11v5.59L5.59 19 7 20.41l6-6V8h3.5L12 3.5 7.5 8z", // merge_type
+    schedule: "M11.99 2C6.47 2 2 6.48 2 12s4.47 10 9.99 10C17.52 22 22 17.52 22 12S17.52 2 11.99 2zM12 20c-4.42 0-8-3.58-8-8s3.58-8 8-8 8 3.58 8 8-3.58 8-8 8zm.5-13H11v6l5.25 3.15.75-1.23-4.5-2.67z", // clock
     trash: "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z",
     undo: "M12.5 8c-2.65 0-5.05.99-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z",
     settings: "M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58c.18-.14.23-.41.12-.61l-1.92-3.32c-.12-.22-.37-.29-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54c-.04-.24-.24-.41-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96c-.22-.08-.47 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58c-.18.14-.23.41-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z",
@@ -471,6 +476,8 @@ const TQOverlay = (() => {
   let highlightId = null;
 
   function itemEl(item, draggable, recentRank, now) {
+    const ageStart = TQ.ageStart(item); // added, or last kept
+    const old = settings.staleDays > 0 && ageStart > 0 && now - ageStart > settings.staleDays * DAY_MS;
     const progressEl = h("div", { class: "progress" }, h("div", { class: "bar" }));
     setBar(progressEl, item.videoId);
     const li = h(
@@ -491,9 +498,24 @@ const TQOverlay = (() => {
       h(
         "div",
         { class: "actions" },
-        h("button", { class: "top", title: "Move to top", ariaLabel: "Move to top" }, icon("toTop")),
-        h("button", { class: "copy", title: "Copy video link", ariaLabel: "Copy video link" }, icon("copy")),
-        h("button", { class: "remove", title: "Remove", ariaLabel: "Remove" }, icon("close"))
+        old
+          ? h(
+              "button",
+              {
+                class: "keep",
+                title: "Keep: count this video's age from now, so it stops looking old and isn't removed automatically",
+                ariaLabel: "Keep",
+              },
+              icon("schedule")
+            )
+          : "",
+        h(
+          "div",
+          { class: "col" },
+          h("button", { class: "top", title: "Move to top", ariaLabel: "Move to top" }, icon("toTop")),
+          h("button", { class: "copy", title: "Copy video link", ariaLabel: "Copy video link" }, icon("copy")),
+          h("button", { class: "remove", title: "Remove", ariaLabel: "Remove" }, icon("close"))
+        )
       )
     );
     li.dataset.id = item.id;
@@ -504,9 +526,7 @@ const TQOverlay = (() => {
       li.classList.add("fresh");
       li.style.setProperty("--fresh", String((settings.freshCount - recentRank + 1) / settings.freshCount));
     }
-    if (settings.staleDays && item.addedAt && now - item.addedAt > settings.staleDays * DAY_MS) {
-      li.classList.add("old");
-    }
+    if (old) li.classList.add("old");
     return li;
   }
 
@@ -832,6 +852,7 @@ const TQOverlay = (() => {
     if (button?.classList.contains("remove")) removeItem(id);
     else if (button?.classList.contains("top")) send("moveToTop", { id });
     else if (button?.classList.contains("copy")) copyLink(button, li.dataset.videoId);
+    else if (button?.classList.contains("keep")) send("keep", { id });
     else send("play", { id });
   });
 

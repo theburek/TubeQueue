@@ -57,6 +57,12 @@ const TQ = {
     return s;
   },
 
+  /** When an entry's age counts from: when it was added, or when "Keep" was
+   *  last clicked on it, whichever is later. Drives fading and auto-removal. */
+  ageStart(item) {
+    return Math.max(item.addedAt ?? 0, item.keptAt ?? 0);
+  },
+
   /** Fading must start before removal: at most cleanupDays − 1 (or 60 if cleanup is off). */
   maxStaleDays(cleanupDays) {
     return cleanupDays > 0 ? Math.min(60, cleanupDays - 1) : 60;
